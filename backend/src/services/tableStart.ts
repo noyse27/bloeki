@@ -22,7 +22,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
     await client.query('BEGIN');
 
     const tableResult = await client.query(
-      `SELECT id, name, state, is_solo FROM game_table WHERE id = $1 FOR UPDATE`,
+      `SELECT id, name, state, is_solo, party_token FROM game_table WHERE id = $1 FOR UPDATE`,
       [tableId],
     );
     if (tableResult.rowCount === 0) {
@@ -51,7 +51,7 @@ export async function startTableGame(tableId: string): Promise<TableStartOutcome
         message: `at least ${minPlayers} active player(s) are required to start`,
       };
     }
-    if (seatsResult.rows.some((row) => !row.ready)) {
+    if (!table.party_token && seatsResult.rows.some((row) => !row.ready)) {
       await client.query('ROLLBACK');
       return {
         ok: false,

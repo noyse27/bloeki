@@ -104,7 +104,7 @@ adminRouter.get('/users', async (_req, res) => {
   const result = await pool.query(
     `SELECT id, username, email, role, status, can_create_invites, karma_points, score_points, created_at,
             must_change_password, password_reset_requested_at, is_super_admin
-     FROM app_user ORDER BY created_at DESC`,
+     FROM app_user WHERE guest_table_id IS NULL ORDER BY created_at DESC`,
   );
 
   res.status(200).json({

@@ -1,7 +1,7 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
-import { JWT_SECRET } from '../middleware/auth';
+import { JWT_SECRET, verifyPartyGuestToken } from '../middleware/auth';
 import { verifyDisplayToken } from '../services/displayToken';
 import { isHostDisplayTokenActive } from '../services/hostDevices';
 import { pool } from '../db/pool';
@@ -19,6 +19,7 @@ const REACTION_COOLDOWN_MS = 1000;
 interface AuthedSocketData {
   userId: string;
   userRole: string;
+  guestTableId?: string;
 }
 
 interface DisplaySocketData {
@@ -48,7 +49,7 @@ export function createSocketServer(httpServer: HttpServer): Server {
     cors: { origin: '*' },
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token as string | undefined;
     if (!token) {
       next(new Error('missing auth token'));
@@ -81,6 +82,18 @@ export function createSocketServer(httpServer: HttpServer): Server {
       return;
     }
 
+    try {
+      const guest = await verifyPartyGuestToken(token);
+      if (guest) {
+        socket.data = { userId: guest.userId, userRole: 'user', guestTableId: guest.tableId };
+        next();
+        return;
+      }
+    } catch {
+      next(new Error('invalid or expired token'));
+      return;
+    }
+
     let payload: { sub: string; sessionVersion: number };
     try {
       payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as { sub: string; sessionVersion: number };
@@ -97,7 +110,7 @@ export function createSocketServer(httpServer: HttpServer): Server {
     // loaded from the DB rather than trusted from the token payload, same
     // reasoning as requireAuth.
     pool
-      .query(`SELECT session_version, role FROM app_user WHERE id = $1`, [payload.sub])
+      .query(`SELECT session_version, role FROM app_user WHERE id = $1 AND guest_table_id IS NULL AND status = 'active'`, [payload.sub])
       .then((result) => {
         if (result.rowCount === 0 || result.rows[0].session_version !== payload.sessionVersion) {
           next(new Error('invalid or expired token'));
@@ -163,7 +176,9 @@ export function createSocketServer(httpServer: HttpServer): Server {
     // shouldn't also get every public lobby table update. The lobby room
     // itself only ever broadcasts public/open tables (see broadcast.ts), so
     // it stays open to any authenticated socket.
-    socket.on('lobby:join', () => socket.join(lobbyRoom()));
+    socket.on('lobby:join', () => {
+      if (!socket.data.guestTableId) socket.join(lobbyRoom());
+    });
     socket.on('lobby:leave', () => socket.leave(lobbyRoom()));
     socket.on('table:join-room', (tableId: unknown, ack?: RoomJoinAck) => {
       if (typeof tableId !== 'string') {

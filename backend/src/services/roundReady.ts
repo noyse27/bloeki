@@ -96,11 +96,12 @@ async function checkAllReadyAndMaybeStart(gameId: string, tableId: string): Prom
 }
 
 export async function setRoundReady(gameId: string, userId: string, ready: boolean): Promise<void> {
-  const gameResult = await pool.query(`SELECT id, table_id, status FROM game WHERE id = $1`, [gameId]);
+  const gameResult = await pool.query(`SELECT g.id, g.table_id, g.status, t.party_token FROM game g JOIN game_table t ON t.id = g.table_id WHERE g.id = $1`, [gameId]);
   if (gameResult.rowCount === 0) {
     throw new RoundEngineError('GAME_NOT_FOUND', 'game not found');
   }
   const game = gameResult.rows[0];
+  if (game.party_token) throw new RoundEngineError('FORBIDDEN', 'Die nächste Runde startet am Hostscreen.');
   if (game.status !== 'active') {
     throw new RoundEngineError('GAME_NOT_ACTIVE', 'game is not active');
   }
@@ -143,13 +144,14 @@ export async function setRoundReady(gameId: string, userId: string, ready: boole
 // than two separate steps.
 export async function setAutoReady(gameId: string, userId: string, autoReady: boolean): Promise<void> {
   const gameResult = await pool.query(
-    `SELECT id, table_id, status, round_ready_started_at FROM game WHERE id = $1`,
+    `SELECT g.id, g.table_id, g.status, g.round_ready_started_at, t.party_token FROM game g JOIN game_table t ON t.id = g.table_id WHERE g.id = $1`,
     [gameId],
   );
   if (gameResult.rowCount === 0) {
     throw new RoundEngineError('GAME_NOT_FOUND', 'game not found');
   }
   const game = gameResult.rows[0];
+  if (game.party_token) throw new RoundEngineError('FORBIDDEN', 'Die nächste Runde startet am Hostscreen.');
   if (game.status !== 'active') {
     throw new RoundEngineError('GAME_NOT_ACTIVE', 'game is not active');
   }

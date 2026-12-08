@@ -19,8 +19,13 @@ export async function deleteInactiveTables(): Promise<TableCleanupResult> {
   const deletedResult = await pool.query(
     `DELETE FROM game_table
      WHERE last_activity_at <= NOW() - ($1 || ' milliseconds')::interval
+        OR (party_token IS NOT NULL AND state = 'closed')
      RETURNING id`,
     [INACTIVITY_DELETE_MS],
+  );
+  await pool.query(
+    `DELETE FROM app_user u WHERE guest_table_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM game_table t WHERE t.id = u.guest_table_id)`,
   );
   const deletedTableIds: string[] = deletedResult.rows.map((row) => row.id);
   if (deletedTableIds.length > 0) {

@@ -17,7 +17,7 @@ export async function evaluateOwnerHandover(
   client: PoolClient | typeof pool = pool,
 ): Promise<{ handedOver: boolean; newOwnerUserId?: string }> {
   const tableResult = await client.query(
-    `SELECT owner_user_id, owner_left_at FROM game_table WHERE id = $1 FOR UPDATE`,
+    `SELECT owner_user_id, owner_left_at, party_token FROM game_table WHERE id = $1 FOR UPDATE`,
     [tableId],
   );
   if (tableResult.rowCount === 0) {
@@ -25,7 +25,7 @@ export async function evaluateOwnerHandover(
   }
 
   const table = tableResult.rows[0];
-  if (!table.owner_left_at) {
+  if (!table.owner_left_at || table.party_token) {
     return { handedOver: false };
   }
 

@@ -10,6 +10,7 @@ import {
   revokeHostDevice,
 } from '../services/hostDevices';
 import { pool } from '../db/pool';
+import { loadHostParty } from './party';
 
 export const hostDevicesRouter = Router();
 
@@ -62,7 +63,8 @@ hostDevicesRouter.get('/host-devices/app/:deviceId', async (req, res) => {
     status: device.status,
     authorized: device.status === 'authorized' && Boolean(device.authorized_user_id),
     currentTableId: device.current_table_id ?? null,
-    displayToken: device.current_display_token ?? null,
+    displayToken: device.current_table_id ? device.current_display_token : null,
+    party: device.current_table_id && device.status === 'authorized' ? await loadHostParty(device.current_table_id) : null,
   });
 });
 

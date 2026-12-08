@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import './pages.css';
 import { API_BASE_URL } from '../api';
+import { HostParty, PartyAction, PartyHost } from './PartyHost';
 import { DisplayPage } from './DisplayPage';
 
 interface Pairing {
@@ -18,6 +19,7 @@ interface HostDeviceState {
   authorized: boolean;
   currentTableId: string | null;
   displayToken: string | null;
+  party?: HostParty | null;
 }
 
 const STORAGE_KEY = 'bloeki-host-device';
@@ -25,7 +27,7 @@ const STORAGE_KEY = 'bloeki-host-device';
 function randomInstallId(): string {
   const existing = window.localStorage.getItem(`${STORAGE_KEY}:install-id`);
   if (existing) return existing;
-  const id = crypto.randomUUID();
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   window.localStorage.setItem(`${STORAGE_KEY}:install-id`, id);
   return id;
 }
@@ -51,7 +53,7 @@ async function hostFetch<T>(baseUrl: string, path: string, options: RequestInit 
     headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
   });
   const data = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error((data as { error?: string } | null)?.error ?? `HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error((data as { error?: string } | null)?.error ?? `HTTP ${response.status}`), { status: response.status });
   return data as T;
 }
 
@@ -62,6 +64,9 @@ export function HostAppPage() {
   const [error, setError] = useState<string | null>(null);
   const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [partyBusy, setPartyBusy] = useState(false);
+  const [partyError, setPartyError] = useState<string | null>(null);
+  const hasParty = Boolean(device?.party);
 
   const apiBase = useMemo(() => `${serverUrl.replace(/\/$/, '')}${API_BASE_URL.startsWith('/') ? API_BASE_URL : `/${API_BASE_URL}`}`, [serverUrl]);
   const authorizeUrl = pairing ? `${serverUrl.replace(/\/$/, '')}/host/authorize?code=${encodeURIComponent(pairing.pairingCode)}` : null;
@@ -79,8 +84,8 @@ export function HostAppPage() {
           setDevice(next);
           setError(null);
         }
-      } catch {
-        if (!cancelled) {
+      } catch (failure) {
+        if (!cancelled && failure instanceof Error && 'status' in failure && [401, 404].includes(Number(failure.status))) {
           writeSavedPairing(null);
           setPairing(null);
           setDevice(null);
@@ -89,12 +94,12 @@ export function HostAppPage() {
       }
     }
     tick();
-    const id = window.setInterval(tick, 5000);
+    const id = window.setInterval(tick, hasParty ? 1500 : 5000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [apiBase, pairing]);
+  }, [apiBase, pairing, hasParty]);
 
   useEffect(() => {
     if (!authorizeUrl) {
@@ -152,7 +157,7 @@ export function HostAppPage() {
   }
 
   useEffect(() => {
-    if (!pairing) return;
+    if (!pairing || hasParty) return;
     const activePairing = pairing;
     function closeOnPageHide() {
       fetch(`${apiBase.replace(/\/$/, '')}/host-devices/app/${activePairing.deviceId}`, {
@@ -166,7 +171,27 @@ export function HostAppPage() {
     }
     window.addEventListener('pagehide', closeOnPageHide);
     return () => window.removeEventListener('pagehide', closeOnPageHide);
-  }, [apiBase, pairing]);
+  }, [apiBase, pairing, hasParty]);
+
+  async function handlePartyAction(action: PartyAction) {
+    if (!pairing || partyBusy) return;
+    const base = `/host-devices/app/${pairing.deviceId}`;
+    const headers = { 'X-Host-Device-Secret': pairing.deviceSecret };
+    setPartyBusy(true);
+    setPartyError(null);
+    try {
+      await hostFetch(apiBase, `${base}/party${action === 'create' ? '' : `/${action}`}`, { method: 'POST', headers });
+      setDevice(await hostFetch<HostDeviceState>(apiBase, base, { headers }));
+    } catch (failure) {
+      setPartyError(failure instanceof Error ? failure.message : 'Die Party-Aktion ist fehlgeschlagen.');
+    } finally {
+      setPartyBusy(false);
+    }
+  }
+
+  if (device?.party) {
+    return <PartyHost key={device.party.tableId} party={device.party} displayToken={device.displayToken} act={handlePartyAction} error={partyError} busy={partyBusy} />;
+  }
 
   if (device?.displayToken) {
     return <DisplayPage displayToken={device.displayToken} />;
@@ -177,6 +202,11 @@ export function HostAppPage() {
       <div className="sh-card" style={{ maxWidth: 560, textAlign: 'center' }}>
         <h1>blöki Host</h1>
         {error && <div className="sh-error" style={{ marginBottom: 14 }}>{error}</div>}
+
+        {device?.authorized && <>
+          <button autoFocus className="sh-submit" disabled={partyBusy} onClick={() => void handlePartyAction('create')}>Neue Party starten</button>
+          {partyError && <p className="sh-error" role="alert">{partyError}</p>}
+        </>}
 
         {!pairing ? (
           <>
