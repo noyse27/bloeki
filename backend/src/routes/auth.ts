@@ -93,7 +93,7 @@ authRouter.post('/auth/login', async (req, res) => {
   const result = await pool.query(
     `SELECT id, username, password_hash, role, status, can_create_invites, must_change_password, is_super_admin
      FROM app_user
-     WHERE username = $1 OR email = $1`,
+     WHERE guest_table_id IS NULL AND (username = $1 OR email = $1)`,
     [normalizedUsernameOrEmail],
   );
 
@@ -176,7 +176,7 @@ authRouter.post('/auth/request-password-reset', async (req, res) => {
   }
 
   await pool.query(
-    `UPDATE app_user SET password_reset_requested_at = NOW() WHERE username = $1 OR email = $1`,
+    `UPDATE app_user SET password_reset_requested_at = NOW() WHERE guest_table_id IS NULL AND (username = $1 OR email = $1)`,
     [usernameOrEmail],
   );
 

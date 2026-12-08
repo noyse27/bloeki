@@ -15,6 +15,7 @@ import { LobbyPage } from './pages/LobbyPage';
 import { CreateTablePage } from './pages/CreateTablePage';
 import { TableRoomPage } from './pages/TableRoomPage';
 import { DisplayPage } from './pages/DisplayPage';
+import { PartyJoinPage, PartyRoomPage } from './pages/PartyJoinPage';
 import { HostAppPage } from './pages/HostAppPage';
 import { HostAuthorizePage } from './pages/HostAuthorizePage';
 import { LiveGameBoard } from './game/LiveGameBoard';
@@ -52,6 +53,8 @@ export function App() {
         <Route path="/tisch/:tableId" element={<TableRoomPage />} />
         <Route path="/spiel/:gameId" element={<LiveGameBoard />} />
         <Route path="/display/:token" element={<DisplayPage />} />
+        <Route path="/party" element={<PartyJoinPage />} />
+        <Route path="/party/room/:tableId" element={<PartyRoomPage />} />
         <Route path="/host" element={<HostAppPage />} />
         <Route path="/host-app" element={<HostAppPage />} />
         <Route path="/host/authorize" element={<HostAuthorizePage />} />

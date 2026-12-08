@@ -63,7 +63,7 @@ function nullSlots(): (number | null)[] {
 }
 
 export function LiveGameBoard() {
-  const { auth } = useAuth();
+  const { auth, endGuest } = useAuth();
   const navigate = useNavigate();
   const { gameId } = useParams<{ gameId: string }>();
 
@@ -240,8 +240,12 @@ export function LiveGameBoard() {
     socket.emit('table:join-room', tableId);
     const onReconnect = () => socket.emit('table:join-room', tableId);
     socket.on('connect', onReconnect);
-    const onTableUpdate = (payload: { state: string }) => {
-      if (payload.state === 'open') navigate(`/tisch/${tableId}`);
+    const onTableUpdate = (payload: { state: string; isParty?: boolean }) => {
+      if (payload.state === 'open') navigate(`${payload.isParty ? '/party/room' : '/tisch'}/${tableId}`);
+      if (payload.isParty && payload.state === 'closed') {
+        if (auth.user.guestTableId) endGuest();
+        navigate('/party', { replace: true });
+      }
     };
     socket.on('table:update', onTableUpdate);
     return () => {
@@ -249,7 +253,7 @@ export function LiveGameBoard() {
       socket.off('table:update', onTableUpdate);
       socket.emit('table:leave-room', tableId);
     };
-  }, [auth, tableId, navigate]);
+  }, [auth, tableId, navigate, endGuest]);
 
   useEffect(() => {
     if (!auth || !tableId || state?.status === 'finished') return;
@@ -324,12 +328,12 @@ export function LiveGameBoard() {
 
   // The winner screen's own auto-close countdown.
   useEffect(() => {
-    if (state?.status !== 'finished' || !state.matchEndedAt) return;
+    if (state?.isParty || state?.status !== 'finished' || !state.matchEndedAt) return;
     const deadline = new Date(state.matchEndedAt).getTime() + state.matchCloseWindowMs;
     if (Date.now() >= deadline) {
       navigate('/lobby');
     }
-  }, [state?.status, state?.matchEndedAt, state?.matchCloseWindowMs, now, navigate]);
+  }, [state?.isParty, state?.status, state?.matchEndedAt, state?.matchCloseWindowMs, now, navigate]);
 
   // Video: preload as soon as a round - and therefore its stream path - is
   // known, i.e. already during 'countdown', so the file is likely buffered
@@ -582,10 +586,12 @@ export function LiveGameBoard() {
     setExitOpen(false);
     try {
       await apiFetch(`/tables/${state.tableId}/leave`, { method: 'POST', token: auth.accessToken });
-      navigate('/lobby');
+      if (auth.user.guestTableId) endGuest();
+      navigate(state.isParty ? '/party' : '/lobby');
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        navigate('/lobby');
+        if (auth.user.guestTableId) endGuest();
+        navigate(state.isParty ? '/party' : '/lobby');
       } else {
         setError('Tisch konnte nicht verlassen werden.');
         setLeaving(false);
@@ -701,13 +707,13 @@ export function LiveGameBoard() {
       <div className="pb-app">
         <div className="pb-topbar">
           <div className="pb-brand">
-            <button className="pb-icon-btn pb-exit" title="Tisch verlassen" aria-label="Tisch verlassen" onClick={() => (state.status === 'finished' ? navigate('/lobby') : setExitOpen(true))}>
+            <button className="pb-icon-btn pb-exit" title="Tisch verlassen" aria-label="Tisch verlassen" onClick={() => (state.status === 'finished' && !state.isParty ? navigate('/lobby') : setExitOpen(true))}>
               &#10005;
             </button>
             <button className="pb-icon-btn" title="Kurzanleitung" aria-label="Kurzanleitung" onClick={() => setHelpOpen(true)}>
               ?
             </button>
-            <button
+            {!state.isParty && <button
               className={`pb-icon-btn pb-auto-ready${currentUserAutoReady ? ' pb-active' : ''}`}
               title={currentUserAutoReady ? 'Auto bereit ausschalten' : 'Auto bereit einschalten'}
               aria-label="Auto bereit ein/aus"
@@ -715,7 +721,7 @@ export function LiveGameBoard() {
               onClick={handleToggleAutoReady}
             >
               &#8635;
-            </button>
+            </button>}
             <button
               className="pb-icon-btn"
               title="Vollbild umschalten"
@@ -846,7 +852,7 @@ export function LiveGameBoard() {
 
             const playerState: PlayerState = {
               id: p.userId,
-              name: p.username,
+              name: p.isGuest ? `${p.username} · Gast` : p.username,
               you: isSelf,
               initials: p.username.slice(0, 2).toUpperCase(),
               slots,
@@ -865,10 +871,10 @@ export function LiveGameBoard() {
                 key={p.userId}
                 player={playerState}
                 isLeader={p.timeline.length === maxScore && maxScore > 0}
-                rank={rankMap[p.userId]}
+                rank={p.isGuest ? undefined : rankMap[p.userId]}
                 canReady={dealt && isSelf && canReadyNow}
                 onToggleReady={() => handleSetReady(!(readyPhase?.readyUserIds.includes(p.userId) ?? false))}
-                onToggleAutoReady={isSelf ? handleToggleAutoReady : undefined}
+                onToggleAutoReady={isSelf && !state.isParty ? handleToggleAutoReady : undefined}
                 onGapClick={isSelf && canPlaceGuess ? handlePlaceClick : undefined}
                 onHandleClick={isSelf && canPlaceGuess ? handlePlaceClick : undefined}
                 onConfirm={isSelf ? handleConfirm : undefined}
@@ -901,7 +907,8 @@ export function LiveGameBoard() {
             </>
           )}
           {iAmSittingOut && round?.status !== 'resolved' && <>Du setzt diese Runde aus — nächste Runde bist du wieder dabei.</>}
-          {!round && dealt && !readyPhase?.startedAt && <>Klick auf den Ring oder dein Bild, wenn du bereit für die nächste Runde bist.</>}
+          {state.isParty && (!round || round.status === 'resolved') && <>Die nächste Runde startet am Hostscreen.</>}
+          {!state.isParty && !round && dealt && !readyPhase?.startedAt && <>Klick auf den Ring oder dein Bild, wenn du bereit für die nächste Runde bist.</>}
         </div>
 
         <div className="pb-deck">
@@ -940,7 +947,7 @@ export function LiveGameBoard() {
         (() => {
           const winner = state.players.find((p) => p.userId === state.winnerUserId);
           const standings = [...state.players].sort((a, b) => b.timeline.length - a.timeline.length);
-          const deadline = state.matchEndedAt ? new Date(state.matchEndedAt).getTime() + state.matchCloseWindowMs : null;
+          const deadline = !state.isParty && state.matchEndedAt ? new Date(state.matchEndedAt).getTime() + state.matchCloseWindowMs : null;
           const remainingS = deadline ? Math.max(0, Math.ceil((deadline - now) / 1000)) : null;
 
           return (
@@ -977,7 +984,7 @@ export function LiveGameBoard() {
                     <li key={p.userId} className={`pb-winner-row${p.userId === you?.userId ? ' pb-winner-you' : ''}`}>
                       <span className="pb-winner-rank">#{i + 1}</span>
                       <span className="pb-winner-row-name">
-                        {p.username}
+                        {p.username}{state.isParty && (p.isGuest ? ' · Gast' : ' · Konto')}
                         {p.userId === state.winnerUserId ? ' 👑' : ''}
                       </span>
                       <span className="pb-winner-row-cards">{p.timeline.length}/10</span>
@@ -986,9 +993,9 @@ export function LiveGameBoard() {
                 </ol>
 
                 <div className="pb-winner-actions">
-                  <button className="pb-winner-restart" onClick={handleRestart} disabled={restarting}>
+                  {!state.isParty && <button className="pb-winner-restart" onClick={handleRestart} disabled={restarting}>
                     {restarting ? 'Startet neu…' : '🔁 Nochmal spielen'}
-                  </button>
+                  </button>}
                   <button className="pb-winner-exit" onClick={handleExportPdf}>
                     📄 Als PDF speichern
                   </button>
@@ -997,8 +1004,8 @@ export function LiveGameBoard() {
                       Tisch schließt in <b>{remainingS}s</b>, falls niemand neu startet
                     </div>
                   )}
-                  <button className="pb-winner-exit" onClick={() => navigate('/lobby')}>
-                    Jetzt zur Lobby
+                  <button className="pb-winner-exit" onClick={() => state.isParty ? void confirmExit() : navigate('/lobby')}>
+                    {state.isParty ? 'Party verlassen' : 'Jetzt zur Lobby'}
                   </button>
                 </div>
               </div>

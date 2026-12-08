@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { PoolClient } from 'pg';
 import { pool } from '../db/pool';
 import { issueDisplayToken } from './displayToken';
 import { getIO } from '../realtime/io';
@@ -66,11 +67,11 @@ export async function authorizeHostDevice(pairingCode: string, userId: string): 
   return { id: result.rows[0].id as string, label: result.rows[0].label as string };
 }
 
-export async function loadHostDeviceForApp(deviceId: string, deviceSecret: string) {
-  const result = await pool.query(
+export async function loadHostDeviceForApp(deviceId: string, deviceSecret: string, client?: PoolClient) {
+  const result = await (client ?? pool).query(
     `SELECT id, label, authorized_user_id, status, pairing_expires_at, current_table_id, current_display_token
      FROM host_device
-     WHERE id = $1 AND device_secret_hash = $2`,
+     WHERE id = $1 AND device_secret_hash = $2 ${client ? 'FOR UPDATE' : ''}`,
     [deviceId, sha256(deviceSecret)],
   );
   return result.rows[0] ?? null;
@@ -159,6 +160,10 @@ export async function attachHostDeviceToTable(deviceId: string, userId: string, 
        AND authorized_user_id = $2
        AND status = 'authorized'
        AND last_seen_at > NOW() - INTERVAL '45 seconds'
+       AND NOT EXISTS (
+         SELECT 1 FROM game_table t WHERE t.id = host_device.current_table_id
+           AND t.party_token IS NOT NULL AND t.state <> 'closed' AND t.id <> $3
+       )
      RETURNING id`,
     [deviceId, userId, tableId, displayToken],
   );

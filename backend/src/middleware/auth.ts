@@ -34,6 +34,7 @@ export const JWT_SECRET = resolveJwtSecret();
 
 export interface AuthenticatedRequest extends Request {
   userId?: string;
+  guestTableId?: string;
   userRole?: string;
   isSuperAdmin?: boolean;
 }
@@ -71,7 +72,7 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
   // right now, otherwise anyone who can forge/replay a token (e.g. a
   // leaked or default JWT_SECRET) could simply claim role "admin".
   const result = await pool.query(
-    `SELECT status, session_version, role, is_super_admin FROM app_user WHERE id = $1`,
+    `SELECT status, session_version, role, is_super_admin FROM app_user WHERE id = $1 AND guest_table_id IS NULL`,
     [payload.sub],
   );
   if (
@@ -86,6 +87,45 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
   req.userId = payload.sub;
   req.userRole = result.rows[0].role;
   req.isSuperAdmin = result.rows[0].is_super_admin;
+  next();
+}
+
+export async function verifyPartyGuestToken(token: string): Promise<{ userId: string; tableId: string } | null> {
+  let payload: jwt.JwtPayload;
+  try {
+    payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as jwt.JwtPayload;
+  } catch {
+    return null;
+  }
+  if (payload.kind !== 'party_guest' || typeof payload.sub !== 'string' || typeof payload.tableId !== 'string') return null;
+  const result = await pool.query(
+    `SELECT 1 FROM app_user u JOIN game_table t ON t.id = u.guest_table_id
+     JOIN table_seat s ON s.user_id = u.id AND s.table_id = t.id
+     WHERE u.id = $1 AND t.id = $2 AND u.status = 'active'
+       AND t.party_token IS NOT NULL AND t.state <> 'closed' AND s.left_at IS NULL`,
+    [payload.sub, payload.tableId],
+  );
+  return result.rowCount ? { userId: payload.sub, tableId: payload.tableId } : null;
+}
+
+export async function requirePlayer(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
+  const header = req.headers.authorization;
+  const guest = header?.startsWith('Bearer ') ? await verifyPartyGuestToken(header.slice(7)) : null;
+  if (!guest) return requireAuth(req, res, next);
+  if (req.params.tableId && req.params.tableId !== guest.tableId) {
+    res.status(404).json({ error: 'table not found' });
+    return;
+  }
+  if (req.params.gameId) {
+    const result = await pool.query('SELECT 1 FROM game WHERE id = $1 AND table_id = $2', [req.params.gameId, guest.tableId]);
+    if (!result.rowCount) {
+      res.status(404).json({ error: 'game not found' });
+      return;
+    }
+  }
+  req.userId = guest.userId;
+  req.userRole = 'user';
+  req.guestTableId = guest.tableId;
   next();
 }
 

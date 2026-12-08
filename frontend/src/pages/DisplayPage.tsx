@@ -466,7 +466,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
 
             const playerState: PlayerState = {
               id: p.userId,
-              name: p.username,
+              name: p.isGuest ? `${p.username} · Gast` : p.username,
               you: false,
               initials: p.username.slice(0, 2).toUpperCase(),
               slots,
@@ -485,7 +485,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
                 key={p.userId}
                 player={playerState}
                 isLeader={p.timeline.length === maxScore && maxScore > 0}
-                rank={rankMap[p.userId]}
+                rank={p.isGuest ? undefined : rankMap[p.userId]}
                 canReady={false}
                 onToggleReady={() => undefined}
                 currentTrailerYear={round?.trailerYear ?? null}

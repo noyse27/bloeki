@@ -52,10 +52,10 @@ export function clearScheduledTimeout(gameId: string): void {
 // resolve* functions - so play keeps moving without everyone having to
 // re-click ready after each reveal.
 export async function startReadyWindow(gameId: string): Promise<void> {
-  const gameResult = await pool.query(`SELECT status, round_ready_started_at FROM game WHERE id = $1`, [gameId]);
+  const gameResult = await pool.query(`SELECT g.status, g.round_ready_started_at, t.party_token FROM game g JOIN game_table t ON t.id = g.table_id WHERE g.id = $1`, [gameId]);
   if (gameResult.rowCount === 0) return;
   const game = gameResult.rows[0];
-  if (game.status !== 'active' || game.round_ready_started_at) return;
+  if (game.party_token || game.status !== 'active' || game.round_ready_started_at) return;
 
   await pool.query(`UPDATE game SET round_ready_started_at = NOW() WHERE id = $1`, [gameId]);
   scheduleTimeout(gameId);

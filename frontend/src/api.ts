@@ -54,7 +54,7 @@ export async function apiFetch<T>(
     // listens for this to clear the stale session so every page's existing
     // "bitte anmelden" guard takes over, instead of the app looking dead.
     if (response.status === 401 && options.token) {
-      window.dispatchEvent(new CustomEvent('bloeki:unauthorized'));
+      window.dispatchEvent(new CustomEvent('bloeki:unauthorized', { detail: options.token }));
     }
     void flushClientDebugEvents(true);
     throw new ApiError(response.status, data);

@@ -13,6 +13,7 @@ import { leaderboardRouter } from './routes/leaderboard';
 import { usersRouter } from './routes/users';
 import { trailersRouter } from './routes/trailers';
 import { communicationsRouter } from './routes/communications';
+import { partyRouter } from './routes/party';
 import { hostDevicesRouter } from './routes/hostDevices';
 import { debugRouter } from './routes/debug';
 import { demoRouter } from './routes/demo';
@@ -54,6 +55,7 @@ export function createApp(): Express {
   app.use('/api/v1', trailersRouter);
   app.use('/api/v1', communicationsRouter);
   app.use('/api/v1', hostDevicesRouter);
+  app.use('/api/v1', partyRouter);
   app.use('/api/v1', debugRouter);
   app.use('/api/v1', demoRouter);
 

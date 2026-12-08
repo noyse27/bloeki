@@ -8,7 +8,7 @@ export const leaderboardRouter = Router();
 leaderboardRouter.get('/leaderboard', requireAuth, async (_req, res) => {
   const result = await pool.query(
     `SELECT id, username, score_points, karma_points, games_played, ${RANK_SCORE_SQL} AS rank_score
-     FROM app_user
+     FROM app_user WHERE guest_table_id IS NULL
      ORDER BY rank_score DESC, username ASC
      LIMIT 100`,
   );
@@ -40,7 +40,7 @@ leaderboardRouter.get('/stats/games-played', requireAuth, async (_req, res) => {
 leaderboardRouter.get('/users/:userId/karma-ledger', requireAuth, async (req, res) => {
   const { userId } = req.params;
 
-  const userResult = await pool.query(`SELECT id, karma_points FROM app_user WHERE id = $1`, [userId]);
+  const userResult = await pool.query(`SELECT id, karma_points FROM app_user WHERE id = $1 AND guest_table_id IS NULL`, [userId]);
   if (userResult.rowCount === 0) {
     res.status(404).json({ error: 'user not found' });
     return;

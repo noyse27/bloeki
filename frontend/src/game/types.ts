@@ -4,6 +4,7 @@ import type { ReactionConfig } from './reactions';
 export interface GamePlayerState {
   userId: string;
   username: string;
+  isGuest?: boolean;
   timeline: number[];
   scorePoints: number;
   karmaPoints: number;
@@ -38,6 +39,7 @@ export interface RoundReadyPhase {
 export interface GameState {
   gameId: string;
   gameStartedAt: string;
+  isParty?: boolean;
   playlistId: string;
   tableId: string;
   status: string;

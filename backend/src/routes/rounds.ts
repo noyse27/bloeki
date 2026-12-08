@@ -1,6 +1,6 @@
 import { Response, Router } from 'express';
 import { pool } from '../db/pool';
-import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { AuthenticatedRequest, requireAuth, requirePlayer } from '../middleware/auth';
 import { RoundEngineError } from '../services/errors';
 import { startRound, submitGuess } from '../services/roundEngine';
 import { setAutoReady, setRoundReady } from '../services/roundReady';
@@ -38,7 +38,7 @@ function handleEngineError(err: unknown, res: Response): boolean {
 
 // Erfordert einen aktiven Sitz (Spieler oder Zuschauer) an diesem
 // Spiel-Tisch - eine blosse Anmeldung reicht nicht.
-roundsRouter.get('/games/:gameId', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const { gameId } = req.params;
 
   const access = await authorizeGameViewer(gameId, req.userId as string);
@@ -87,7 +87,7 @@ roundsRouter.get('/games/:gameId', requireAuth, async (req: AuthenticatedRequest
 // Konsolidierter Snapshot fuer den Playboard-Client (Spieler + volle
 // Zeitleisten + aktuelle Runde inkl. Aufloesung) - dasselbe, was der
 // Socket-Broadcaster (broadcastGame) bei jeder Statusaenderung auch sendet.
-roundsRouter.get('/games/:gameId/state', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId/state', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const access = await authorizeGameViewer(req.params.gameId, req.userId as string);
   if (!access) {
     res.status(404).json({ error: 'game not found' });
@@ -179,7 +179,7 @@ roundsRouter.post('/games/:gameId/rounds', requireAuth, async (req: Authenticate
   }
 });
 
-roundsRouter.get('/games/:gameId/rounds/:roundId', requireAuth, async (req: AuthenticatedRequest, res) => {
+roundsRouter.get('/games/:gameId/rounds/:roundId', requirePlayer, async (req: AuthenticatedRequest, res) => {
   const { gameId, roundId } = req.params;
 
   const access = await authorizeGameViewer(gameId, req.userId as string);
@@ -232,7 +232,7 @@ roundsRouter.get('/games/:gameId/rounds/:roundId', requireAuth, async (req: Auth
 // 'guessing'), nicht mehr waehrend der Wiedergabe.
 roundsRouter.post(
   '/games/:gameId/rounds/:roundId/guess',
-  requireAuth,
+  requirePlayer,
   async (req: AuthenticatedRequest, res) => {
     const { value, confirmed = false } = req.body ?? {};
 

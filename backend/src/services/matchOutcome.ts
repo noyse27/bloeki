@@ -9,18 +9,20 @@ export const WIN_CARD_THRESHOLD = 10;
 export interface CardStanding {
   userId: string;
   cardCount: number;
+  isGuest: boolean;
 }
 
 async function fetchStandings(client: Queryable, gameId: string, tableId: string): Promise<CardStanding[]> {
   const result = await client.query(
-    `SELECT s.user_id, COUNT(tc.id)::int AS card_count
+    `SELECT s.user_id, u.guest_table_id IS NOT NULL AS is_guest, COUNT(tc.id)::int AS card_count
      FROM table_seat s
+     JOIN app_user u ON u.id = s.user_id
      LEFT JOIN timeline_card tc ON tc.game_id = $1 AND tc.user_id = s.user_id
      WHERE s.table_id = $2 AND s.seat_type = 'player' AND s.left_at IS NULL
-     GROUP BY s.user_id`,
+     GROUP BY s.user_id, u.guest_table_id`,
     [gameId, tableId],
   );
-  return result.rows.map((row) => ({ userId: row.user_id, cardCount: row.card_count }));
+  return result.rows.map((row) => ({ userId: row.user_id, cardCount: row.card_count, isGuest: row.is_guest }));
 }
 
 // Nach jeder Runde, die eine Karte vergeben kann: prueft, ob jemand (oder
@@ -69,21 +71,19 @@ export async function finishGame(
   );
   const { table_id: tableId, is_solo: isSolo } = gameResult.rows[0];
 
+  const standings = await fetchStandings(client, gameId, tableId);
   if (!isSolo) {
-    const standings = await fetchStandings(client, gameId, tableId);
-    const opponentCount = Math.max(0, standings.length - 1);
-    const winPoints = 1 + opponentCount;
+    const rankedPlayers = standings.filter((standing) => !standing.isGuest);
+    if (rankedPlayers.some((standing) => standing.userId === winnerUserId)) {
+      const winPoints = rankedPlayers.length;
+      await client.query(
+        `INSERT INTO score_ledger (user_id, game_id, delta, reason) VALUES ($1, $2, $3, 'match_win')`,
+        [winnerUserId, gameId, winPoints],
+      );
+      await client.query('UPDATE app_user SET score_points = score_points + $1 WHERE id = $2', [winPoints, winnerUserId]);
+    }
 
-    await client.query(
-      `INSERT INTO score_ledger (user_id, game_id, delta, reason) VALUES ($1, $2, $3, 'match_win')`,
-      [winnerUserId, gameId, winPoints],
-    );
-    await client.query(`UPDATE app_user SET score_points = score_points + $1 WHERE id = $2`, [
-      winPoints,
-      winnerUserId,
-    ]);
-
-    for (const standing of standings) {
+    for (const standing of rankedPlayers) {
       await client.query(
         `INSERT INTO karma_ledger (user_id, game_id, delta, reason) VALUES ($1, $2, 5, 'match_completed')`,
         [standing.userId, gameId],
@@ -131,7 +131,7 @@ export async function finishGame(
     );
   }
 
-  if (!isSolo) {
+  if (!isSolo && standings.some((standing) => !standing.isGuest)) {
     // Ueberlebt die Tisch-Bereinigung nach ~1h Inaktivitaet (siehe
     // tableCleanup.ts) - der "insgesamt gespielte Spiele"-Zaehler auf der
     // Startseite zaehlt sonst nicht mehr korrekt, sobald alte Tische
@@ -154,8 +154,8 @@ export async function applyEarlyLeavePenalty(
   tableId: string,
   userId: string,
 ): Promise<void> {
-  const tableResult = await client.query(`SELECT is_solo FROM game_table WHERE id = $1`, [tableId]);
-  if (tableResult.rows[0]?.is_solo) {
+  const tableResult = await client.query(`SELECT t.is_solo, u.guest_table_id FROM game_table t CROSS JOIN app_user u WHERE t.id = $1 AND u.id = $2`, [tableId, userId]);
+  if (!tableResult.rows[0] || tableResult.rows[0].is_solo || tableResult.rows[0].guest_table_id) {
     return;
   }
 
@@ -169,7 +169,8 @@ export async function applyEarlyLeavePenalty(
 
   const remainingPlayersResult = await client.query(
     `SELECT COUNT(*)::int AS count FROM table_seat
-     WHERE table_id = $1 AND seat_type = 'player' AND left_at IS NULL AND user_id != $2`,
+     WHERE table_id = $1 AND seat_type = 'player' AND left_at IS NULL AND user_id != $2
+       AND EXISTS (SELECT 1 FROM app_user u WHERE u.id = table_seat.user_id AND u.guest_table_id IS NULL)`,
     [tableId, userId],
   );
   const penalty = -5 - remainingPlayersResult.rows[0].count;
