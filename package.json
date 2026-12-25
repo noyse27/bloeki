@@ -12,7 +12,11 @@
     "ws": "^8.23.0",
     "eslint-plugin-react-hooks": {
       "eslint": "^10.9.0"
-    }
+    },
+    "babel-plugin-istanbul": {
+      "test-exclude": "8.0.0"
+    },
+    "glob": "14.0.6"
   },
   "scripts": {
     "lint": "npm run lint --workspaces --if-present",
