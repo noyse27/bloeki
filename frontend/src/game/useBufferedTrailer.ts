@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { API_BASE_URL } from '../api';
 import { describeAudioElement } from '../debugLogging';
 import { fetchTrailerBlobInChunks } from './fetchTrailerBlobInChunks';
@@ -13,13 +13,10 @@ interface BufferedTrailerOptions {
   currentPath: string | null | undefined;
   preparePath: string | null | undefined;
   playing: boolean;
+  paused?: boolean;
+  host?: boolean;
   onEvent: (eventType: string, payload: Record<string, unknown>) => void;
   onUnavailable?: () => void;
-}
-
-interface BufferedTrailerResult {
-  videoRef: RefObject<HTMLVideoElement | null>;
-  preloadVideoRef: RefObject<HTMLVideoElement | null>;
 }
 
 // `preload="auto"` is only a hint and browsers are free to buffer very
@@ -31,9 +28,11 @@ export function useBufferedTrailer({
   currentPath,
   preparePath,
   playing,
+  paused = false,
+  host = false,
   onEvent,
   onUnavailable,
-}: BufferedTrailerOptions): BufferedTrailerResult {
+}: BufferedTrailerOptions) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const preloadVideoRef = useRef<HTMLVideoElement>(null);
   const [prepared, setPrepared] = useState<PreparedTrailer | null>(null);
@@ -155,7 +154,7 @@ export function useBufferedTrailer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (!playing) {
+    if (!playing || paused) {
       video.pause();
       return;
     }
@@ -163,7 +162,7 @@ export function useBufferedTrailer({
     let stopped = false;
     let playPending = false;
     try {
-      video.currentTime = 0;
+      if (!host || video.ended) video.currentTime = 0;
     } catch (err) {
       loggerRef.current('video_seek_failed', {
         errorMessage: err instanceof Error ? err.message : String(err),
@@ -172,7 +171,7 @@ export function useBufferedTrailer({
     }
 
     const tryPlay = () => {
-      if (stopped || playPending || !video.paused) return;
+      if (stopped || playPending || !video.paused || (host && video.ended)) return;
       playPending = true;
       void video.play()
         .then(() => loggerRef.current('video_play_success', { video: describeAudioElement(video) }))
@@ -197,7 +196,7 @@ export function useBufferedTrailer({
       window.clearInterval(retryId);
       video.removeEventListener('canplay', tryPlay);
     };
-  }, [playing, currentPath]);
+  }, [playing, currentPath, paused, host]);
 
-  return { videoRef, preloadVideoRef };
+  return { videoRef, preloadVideoRef, preparedPath: prepared?.path };
 }

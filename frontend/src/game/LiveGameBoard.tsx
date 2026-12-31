@@ -1,3 +1,4 @@
+import { Tiebreak } from './Tiebreak';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import '../playboard/Playboard.css';
@@ -297,7 +298,7 @@ export function LiveGameBoard() {
     if (roundStatusForReveal !== 'resolved' || !roundIdForReveal || !state) return;
     const round = state.currentRound!;
     setLastResolvedRound((prev) => (prev?.roundId === roundIdForReveal ? prev : round));
-    setRevealUntil((prev) => (prev !== null ? prev : Date.now() + REVEAL_MS));
+    setRevealUntil((prev) => (prev !== null ? prev : Date.now() + (state.isParty ? 8000 : REVEAL_MS)));
   }, [roundStatusForReveal, roundIdForReveal, state]);
 
   useEffect(() => {
@@ -345,9 +346,9 @@ export function LiveGameBoard() {
     ? state.preloadTrailerStreamPath
     : trailerStreamPath;
   const { videoRef, preloadVideoRef } = useBufferedTrailer({
-    currentPath: trailerStreamPath,
-    preparePath: prepareTrailerPath,
-    playing: roundStatus === 'playing',
+    currentPath: state?.isParty ? null : trailerStreamPath,
+    preparePath: state?.isParty ? null : prepareTrailerPath,
+    playing: !state?.isParty && roundStatus === 'playing',
     onEvent: (eventType, payload) => {
       if (eventType === 'video_playing') setVideoUnavailable(false);
       logClientEvent({
@@ -374,13 +375,13 @@ export function LiveGameBoard() {
   // requirement, so this best-effort call silently no-ops if the browser
   // refuses it; the manual "Vollbild"-Knopf (topbar) covers that case.
   useEffect(() => {
-    if (roundStatus !== 'playing') return;
+    if (state?.isParty || roundStatus !== 'playing') return;
     if (!isMobileViewport()) return;
     const container = videoContainerRef.current;
     if (container && !document.fullscreenElement) {
       container.requestFullscreen?.().catch(() => undefined);
     }
-  }, [roundStatus]);
+  }, [roundStatus, state?.isParty]);
 
   useEffect(() => {
     if (roundStatus === 'countdown') setVideoUnavailable(false);
@@ -671,34 +672,35 @@ export function LiveGameBoard() {
       ringMark = '🎬';
       const elapsed = now - new Date(round.startedAt).getTime() - round.countdownMs;
       const remaining = Math.max(0, round.trailerMs - elapsed);
-      ringLabel = `${Math.ceil(remaining / 1000)}s`;
+      ringLabel = state.isParty ? 'TV' : `${Math.ceil(remaining / 1000)}s`;
       progress = clamp01(elapsed / round.trailerMs);
       frontState = 'pb-playing';
-      deckCaption = `${Math.ceil(remaining / 1000)}s Trailer`;
+      deckCaption = state.isParty ? 'Schau auf den Fernseher' : `${Math.ceil(remaining / 1000)}s Trailer`;
       phaseLabel = 'Trailer läuft';
     } else if (round.status === 'guessing') {
-      const elapsed = now - new Date(round.startedAt).getTime() - round.countdownMs - round.trailerMs;
+      const elapsed = (state.pausedAt ? Date.parse(state.pausedAt) : now) -
+        (round.guessStartedAt ? Date.parse(round.guessStartedAt) : Date.parse(round.startedAt) + round.countdownMs + round.trailerMs);
       const remaining = Math.max(0, round.guessWindowMs - elapsed);
       ringMark = String(Math.ceil(remaining / 1000) || 1);
-      ringLabel = 'einordnen!';
+      ringLabel = round.finalists ? 'Jahr?' : 'einordnen!';
       progress = clamp01(elapsed / round.guessWindowMs);
       frontState = 'pb-counting';
-      deckCaption = `Noch ${Math.ceil(remaining / 1000)}s zum Einordnen`;
-      phaseLabel = 'Zeitleiste einordnen';
+      deckCaption = `Noch ${Math.ceil(remaining / 1000)}s ${round.finalists ? 'für die Jahreszahl' : 'zum Einordnen'}`;
+      phaseLabel = round.finalists ? 'Jahr eingeben' : 'Zeitleiste einordnen';
     }
   }
 
-  const canReadyNow = dealt && Boolean(readyPhase);
+  const canReadyNow = dealt && Boolean(readyPhase) && (!state.finalists || state.finalists.includes(you?.userId ?? ''));
   const iAmSittingOut = round ? round.sitOutUserIds.includes(you?.userId ?? '') : false;
   const placementLocked = round?.submittedUserIds.includes(you?.userId ?? '') ?? false;
   // Platzieren ist schon waehrend 'playing' erlaubt, nicht erst ab
   // 'guessing' - die Zeitleiste ist auf breiten Bildschirmen ja schon
   // waehrend des Trailers sichtbar (siehe roundEngine.ts's submitGuess).
   const canPlaceGuess = Boolean(
-    dealt && round && (round.status === 'playing' || round.status === 'guessing') && !iAmSittingOut && !placementLocked,
+    dealt && round && !state.pausedAt && !round.finalists && ((!state.isParty && round.status === 'playing') || round.status === 'guessing') && !iAmSittingOut && !placementLocked,
   );
   const showCountdownOverlay = dealt && round?.status === 'countdown';
-  const countdownElapsed = showCountdownOverlay ? now - new Date(round!.startedAt).getTime() : 0;
+  const countdownElapsed = showCountdownOverlay ? (state.pausedAt ? Date.parse(state.pausedAt) : now) - new Date(round!.startedAt).getTime() : 0;
   const countdownRemainingMs = showCountdownOverlay ? Math.max(0, round!.countdownMs - countdownElapsed) : 0;
 
   return (
@@ -722,7 +724,7 @@ export function LiveGameBoard() {
             >
               &#8635;
             </button>}
-            <button
+            {!state.isParty && <><button
               className="pb-icon-btn"
               title="Vollbild umschalten"
               aria-label="Vollbild umschalten"
@@ -749,7 +751,7 @@ export function LiveGameBoard() {
               onClick={() => setVideoMuted((m) => !m)}
             >
               {effectiveMuted ? '🔇' : '🔊'}
-            </button>
+            </button></>}
             <img src={blokiIcon} alt="" className="pb-brand-mark" />
             <div>
               <div className="pb-brand-title">blöki</div>
@@ -784,7 +786,7 @@ export function LiveGameBoard() {
             // 0px-hohen Box nicht gemalt worden - das Spielfeld dahinter
             // schien durch. Aspect-Ratio 16:9 hier reserviert denselben
             // Platz, den das Video gleich danach in 'playing' einnimmt.
-            aspectRatio: showCountdownOverlay || round?.status === 'playing' ? '16 / 9' : undefined,
+            aspectRatio: showCountdownOverlay || (!state.isParty && round?.status === 'playing') ? '16 / 9' : undefined,
           }}
         >
           <video
@@ -792,7 +794,7 @@ export function LiveGameBoard() {
             preload="auto"
             muted={effectiveMuted}
             playsInline
-            style={{ width: round?.status === 'playing' ? '100%' : 0, height: round?.status === 'playing' ? 'auto' : 0 }}
+            style={{ display: state.isParty ? 'none' : undefined, width: round?.status === 'playing' ? '100%' : 0, height: round?.status === 'playing' ? 'auto' : 0 }}
           />
           <video
             ref={preloadVideoRef}
@@ -816,6 +818,9 @@ export function LiveGameBoard() {
           </div>
         )}
 
+        {state.pausedAt && <strong role="status">Party pausiert</strong>}
+        {state.isParty && round?.status === 'playing' && <strong role="status">Trailer läuft · Schau auf den Fernseher!</strong>}
+        <Tiebreak key={round?.roundId} state={state} userId={you?.userId} token={auth?.accessToken} />
         <div className="pb-board">
           {boardPlayers.map((p) => {
             const isSelf = p.userId === you?.userId;
@@ -828,7 +833,7 @@ export function LiveGameBoard() {
               slots = animatedSlots?.[p.userId] ?? nullSlots();
             } else if (revealUntil !== null && now < revealUntil) {
               const mine = lastResolvedRound?.results.find((r) => r.userId === p.userId);
-              if (mine?.submitted && mine.guessedIndex !== null) {
+              if (!round?.finalists && mine?.submitted && mine.guessedIndex !== null) {
                 if (mine.correct) {
                   slots = embedTimeline(p.timeline);
                   pendingSlot = packedIndexToBoxIndex(mine.guessedIndex, p.timeline.length);
@@ -877,8 +882,8 @@ export function LiveGameBoard() {
                 onToggleAutoReady={isSelf && !state.isParty ? handleToggleAutoReady : undefined}
                 onGapClick={isSelf && canPlaceGuess ? handlePlaceClick : undefined}
                 onHandleClick={isSelf && canPlaceGuess ? handlePlaceClick : undefined}
-                onConfirm={isSelf ? handleConfirm : undefined}
-                onClear={isSelf ? handleClear : undefined}
+                onConfirm={isSelf && !state.pausedAt && !round?.finalists ? handleConfirm : undefined}
+                onClear={isSelf && !state.pausedAt && !round?.finalists ? handleClear : undefined}
                 placementLocked={isSelf && placementLocked}
                 currentTrailerYear={round?.trailerYear ?? null}
                 timelineRef={(el) => {
@@ -907,7 +912,7 @@ export function LiveGameBoard() {
             </>
           )}
           {iAmSittingOut && round?.status !== 'resolved' && <>Du setzt diese Runde aus — nächste Runde bist du wieder dabei.</>}
-          {state.isParty && (!round || round.status === 'resolved') && <>Die nächste Runde startet am Hostscreen.</>}
+          {state.isParty && !state.pausedAt && (!round || round.status === 'resolved') && <>Die nächste Runde startet automatisch.</>}
           {!state.isParty && !round && dealt && !readyPhase?.startedAt && <>Klick auf den Ring oder dein Bild, wenn du bereit für die nächste Runde bist.</>}
         </div>
 
@@ -946,7 +951,8 @@ export function LiveGameBoard() {
         revealUntil === null &&
         (() => {
           const winner = state.players.find((p) => p.userId === state.winnerUserId);
-          const standings = [...state.players].sort((a, b) => b.timeline.length - a.timeline.length);
+          const standings = [...state.players].sort((a, b) =>
+            Number(b.userId === state.winnerUserId) - Number(a.userId === state.winnerUserId) || b.timeline.length - a.timeline.length);
           const deadline = !state.isParty && state.matchEndedAt ? new Date(state.matchEndedAt).getTime() + state.matchCloseWindowMs : null;
           const remainingS = deadline ? Math.max(0, Math.ceil((deadline - now) / 1000)) : null;
 
@@ -972,7 +978,7 @@ export function LiveGameBoard() {
                 </span>
                 <div className="pb-winner-eyebrow">Partie beendet</div>
                 <div className="pb-winner-name">{winner?.username ?? 'Unentschieden'} gewinnt!</div>
-                <div className="pb-winner-sub">Erste:r mit 10 richtig platzierten Karten.</div>
+                <div className="pb-winner-sub">{round?.finalists ? `Stechen · ${round.trailerTitle} (${round.trailerYear})` : 'Erste:r mit 10 richtig platzierten Karten.'}</div>
                 <div className="pb-winner-sub">
                   Trailer-Playlist: <code title={state.playlistId}>{state.playlistId}</code>
                 </div>

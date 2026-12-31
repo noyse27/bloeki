@@ -30,6 +30,7 @@ export function scheduleTimeout(gameId: string): void {
   clearScheduledTimeout(gameId);
   const timer = setTimeout(() => {
     pendingTimeouts.delete(gameId);
+    if (pool.ending || pool.ended) return;
     onExpire?.(gameId).catch((err) => {
       console.error('failed to resolve round-ready timeout', err);
     });

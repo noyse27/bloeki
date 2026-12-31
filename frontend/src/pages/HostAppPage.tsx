@@ -94,7 +94,7 @@ export function HostAppPage() {
       }
     }
     tick();
-    const id = window.setInterval(tick, hasParty ? 1500 : 5000);
+    const id = window.setInterval(tick, hasParty ? 4000 : 5000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
@@ -173,14 +173,14 @@ export function HostAppPage() {
     return () => window.removeEventListener('pagehide', closeOnPageHide);
   }, [apiBase, pairing, hasParty]);
 
-  async function handlePartyAction(action: PartyAction) {
+  async function handlePartyAction(action: PartyAction, data?: Record<string, unknown>) {
     if (!pairing || partyBusy) return;
     const base = `/host-devices/app/${pairing.deviceId}`;
     const headers = { 'X-Host-Device-Secret': pairing.deviceSecret };
     setPartyBusy(true);
     setPartyError(null);
     try {
-      await hostFetch(apiBase, `${base}/party${action === 'create' ? '' : `/${action}`}`, { method: 'POST', headers });
+      await hostFetch(apiBase, `${base}/party${action === 'create' ? '' : `/${action}`}`, { method: 'POST', headers, body: JSON.stringify(data) });
       setDevice(await hostFetch<HostDeviceState>(apiBase, base, { headers }));
     } catch (failure) {
       setPartyError(failure instanceof Error ? failure.message : 'Die Party-Aktion ist fehlgeschlagen.');

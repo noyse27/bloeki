@@ -189,7 +189,7 @@ roundsRouter.get('/games/:gameId/rounds/:roundId', requirePlayer, async (req: Au
   }
 
   const roundResult = await pool.query(
-    `SELECT r.id, r.index_no, r.status, r.started_at, r.ended_at,
+    `SELECT r.id, r.index_no, r.status, r.started_at, r.ended_at, r.finalists,
             CASE WHEN r.status = 'resolved' THEN tr.year_value ELSE NULL END AS trailer_year
      FROM round r
      JOIN trailer_ref tr ON tr.id = r.trailer_id
@@ -206,7 +206,7 @@ roundsRouter.get('/games/:gameId/rounds/:roundId', requirePlayer, async (req: Au
   if (round.status === 'resolved') {
     const guessResult = await pool.query(
       `SELECT DISTINCT ON (user_id) user_id, value_number, is_correct
-       FROM guess WHERE round_id = $1 AND guess_type = 'position'
+       FROM guess WHERE round_id = $1
        ORDER BY user_id, submitted_at DESC`,
       [roundId],
     );
@@ -223,6 +223,7 @@ roundsRouter.get('/games/:gameId/rounds/:roundId', requirePlayer, async (req: Au
     status: round.status,
     startedAt: round.started_at,
     endedAt: round.ended_at,
+    finalists: round.finalists,
     trailerYear: round.trailer_year,
     results,
   });
@@ -237,7 +238,7 @@ roundsRouter.post(
     const { value, confirmed = false } = req.body ?? {};
 
     try {
-      const result = await submitGuess(req.params.gameId, req.params.roundId, req.userId as string, value === null ? null : Number(value), confirmed === true);
+      const result = await submitGuess(req.params.gameId, req.params.roundId, req.userId as string, value === null ? null : Number(value), confirmed === true, req.body?.type === 'year');
       await touchTableActivityForGame(req.params.gameId);
       res.status(200).json(result);
     } catch (err) {

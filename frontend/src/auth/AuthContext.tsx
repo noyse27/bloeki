@@ -27,6 +27,7 @@ interface AuthContextValue {
   auth: AuthState | null;
   login: (usernameOrEmail: string, password: string) => Promise<LoginResult>;
   logout: () => void;
+  renewAccount: (oldToken: string, token: string) => void;
   startGuest: (session: AuthState) => void;
   endGuest: () => void;
   updateUser: (patch: Partial<AuthUser>) => void;
@@ -89,6 +90,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       auth,
+      renewAccount(oldToken, token) {
+        if (!account || account.accessToken !== oldToken || readStoredAuth()?.accessToken !== oldToken) return;
+        const next = { ...account, accessToken: token };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        disconnectSocket();
+        setAuth(next);
+      },
       startGuest(session) {
         window.sessionStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(session));
         disconnectSocket();
@@ -139,7 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
       },
     }),
-    [auth],
+    [auth, account],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

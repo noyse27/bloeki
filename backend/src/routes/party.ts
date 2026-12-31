@@ -9,6 +9,7 @@ import { broadcastTable } from '../realtime/broadcast';
 import { issueDisplayToken } from '../services/displayToken';
 import { RoundEngineError } from '../services/errors';
 import { loadHostDeviceForApp } from '../services/hostDevices';
+import { finishPlayback, pauseParty } from '../services/partyClock';
 import { startPartyRound } from '../services/roundEngine';
 import { touchTableActivity } from '../services/tableActivity';
 import { loadTableDetail } from '../services/tableQueries';
@@ -83,7 +84,7 @@ async function joinParty(code: unknown, accountId: string | null, name: unknown)
       );
     }
     await client.query(
-      "INSERT INTO table_seat (table_id, user_id, seat_type) VALUES ($1, $2, 'player')",
+      "INSERT INTO table_seat (table_id, user_id, seat_type, ready) VALUES ($1, $2, 'player', TRUE)",
       [table.id, userId],
     );
     return {
@@ -107,7 +108,15 @@ partyRouter.post('/party/join/account', authLimiter, requireAuth, async (req: Au
   const result = await joinParty(req.body?.code, req.userId as string, null);
   await touchTableActivity(result.tableId);
   await broadcastTable(result.tableId);
-  res.json(result);
+  // A valid but nearly expired account session can otherwise run out
+  // immediately after joining. Preserve single-session revocation and
+  // allow only one renewal per login, never on a guest token.
+  const claims = jwt.decode(req.headers.authorization!.slice(7)) as jwt.JwtPayload;
+  const accessToken = !claims.partyRenewed && claims.exp && claims.exp < Date.now() / 1000 + 3000
+    ? jwt.sign({ sub: req.userId, role: req.userRole, sessionVersion: claims.sessionVersion, partyRenewed: true },
+      JWT_SECRET, { expiresIn: '1h' })
+    : undefined;
+  res.json({ ...result, accessToken });
 });
 
 partyRouter.patch('/party/name', requirePlayer, async (req: AuthenticatedRequest, res) => {
@@ -203,7 +212,7 @@ partyRouter.post('/host-devices/app/:deviceId/party/:action', async (req, res) =
         [table.id],
       );
       if (!result.rowCount) throw new PartyError(409, 'Die Partie ist noch nicht beendet.');
-    } else if (action !== 'start' && action !== 'round') {
+    } else if (!['start','round','played','pause','resume'].includes(action)) {
       throw new PartyError(404, 'Unbekannte Aktion.');
     }
     const { rows: [game] } = await client.query(
@@ -218,7 +227,14 @@ partyRouter.post('/host-devices/app/:deviceId/party/:action', async (req, res) =
     if (!result.ok) throw new PartyError(result.status, result.message);
   } else if (action === 'round') {
     if (!gameId) throw new PartyError(409, 'Starte zuerst die Partie.');
-    await startPartyRound(gameId, owner);
+    if (req.body?.gameId && req.body.gameId !== gameId) throw new PartyError(409, 'Partie gewechselt.');
+    await startPartyRound(gameId, owner, req.body?.previousRoundId);
+  } else if (action === 'played' || action === 'pause' || action === 'resume') {
+    if (!gameId || req.body?.gameId !== gameId) throw new PartyError(409, 'Partie gewechselt.');
+    if (action === 'played') {
+      if (!uuidPattern.test(req.body?.roundId)) throw new PartyError(400, 'Ungültige Runde.');
+      await finishPlayback(gameId, req.body.roundId);
+    } else await pauseParty(gameId, action === 'pause');
   }
   await touchTableActivity(tableId);
   await broadcastTable(tableId);

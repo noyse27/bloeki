@@ -1,3 +1,6 @@
+import { usePartyPlayback } from '../game/usePartyPlayback';
+import type { HostAction } from './PartyHost';
+import { Tiebreak } from '../game/Tiebreak';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
@@ -44,7 +47,7 @@ function clamp01(x: number): number {
  * muted while a display anchor is connected (see LiveGameBoard's `compact`
  * mode).
  */
-export function DisplayPage({ displayToken }: { displayToken?: string }) {
+export function DisplayPage({ displayToken, hostAction }: { displayToken?: string; hostAction?: HostAction }) {
   const { token: routeToken } = useParams<{ token: string }>();
   const token = displayToken ?? routeToken;
 
@@ -151,6 +154,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
       setState(null);
       return;
     }
+    let disposed = false;
     apiFetch<GameState>(`/games/display/${token}/${gameId}`)
       .then((payload) => {
         logClientEvent({
@@ -165,7 +169,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
             playerCount: payload.players.length,
           },
         });
-        setState(payload);
+        if (!disposed) setState(current => current?.gameId === gameId ? keepNewestGameState(current, payload) : payload);
       })
       .catch(() => setError('Spielstand konnte nicht geladen werden.'));
 
@@ -177,11 +181,12 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
       logClientEvent({ eventType: 'socket_game_rejoin_after_reconnect', clientKind: 'display', tableId, gameId, payload: debugRoundPayload({ socketId: socket.id }) });
       socket.emit('game:join-room', gameId);
       apiFetch<GameState>(`/games/display/${token}/${gameId}`)
-        .then((payload) => setState((current) => keepNewestGameState(current, payload)))
+        .then((payload) => { if (!disposed) setState(current => current?.gameId === gameId ? keepNewestGameState(current, payload) : payload); })
         .catch(() => undefined);
     };
     socket.on('connect', onReconnect);
     const onGameUpdate = (payload: GameState) => {
+      if (payload.gameId !== gameId) return;
       logClientEvent({
         eventType: 'game_update_received',
         clientKind: 'display',
@@ -194,7 +199,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
           playerCount: payload.players.length,
         },
       });
-      setState((current) => keepNewestGameState(current, payload));
+      setState(current => current?.gameId === gameId ? keepNewestGameState(current, payload) : payload);
     };
     const onConfigUpdate = (payload: { reactions: ReactionConfig }) => {
       setState((current) => (current ? { ...current, reactionConfig: payload.reactions } : current));
@@ -220,6 +225,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
     socket.on('communication:config-updated', onConfigUpdate);
     return () => {
       socket.off('connect', onReconnect);
+      disposed = true;
       socket.off('game:update', onGameUpdate);
       socket.off('game:reaction', onReaction);
       socket.off('communication:config-updated', onConfigUpdate);
@@ -244,7 +250,9 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
   const prepareTrailerPath = roundStatus !== 'playing' && roundStatus !== 'countdown' && state?.preloadTrailerStreamPath
     ? state.preloadTrailerStreamPath
     : trailerStreamPath;
-  const { videoRef, preloadVideoRef } = useBufferedTrailer({
+  const { videoRef, preloadVideoRef, preparedPath } = useBufferedTrailer({
+    host: !!hostAction,
+    paused: !!state?.pausedAt,
     currentPath: trailerStreamPath,
     preparePath: prepareTrailerPath,
     playing: roundStatus === 'playing',
@@ -272,8 +280,8 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
   useEffect(() => {
     if (roundStatus !== 'resolved' || !roundId || !round) return;
     setLastResolvedRound((prev) => (prev?.roundId === roundId ? prev : round));
-    setRevealUntil((prev) => (prev !== null ? prev : Date.now() + 5000));
-  }, [roundStatus, roundId, round]);
+    setRevealUntil((prev) => (prev !== null ? prev : Date.now() + (state?.isParty ? 8000 : 5000)));
+  }, [roundStatus, roundId, round, state?.isParty]);
 
   useEffect(() => {
     if (revealUntil === null || !lastResolvedRound || round?.indexNo == null) return;
@@ -286,6 +294,9 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
     if (revealUntil === null || now < revealUntil) return;
     setRevealUntil(null);
   }, [revealUntil, now]);
+
+  const buffered = !!prepareTrailerPath && preparedPath === prepareTrailerPath;
+  const { activeParty, canAdvance, paused } = usePartyPlayback(state, gameId, hostAction, buffered, videoRef);
 
   const maxScore = useMemo(() => Math.max(0, ...(state?.players.map((p) => p.timeline.length) ?? [0])), [state]);
   const rankMap = useMemo(() => {
@@ -322,6 +333,16 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
 
   // Zwischen Partien: keine laufende Partie - zeigt den Beitritts-QR-Code
   // gross, damit alle vor diesem Bildschirm direkt scannen koennen.
+  if (hostAction && state?.status === 'finished') {
+    const winner = state.players.find(p => p.userId === state.winnerUserId);
+    return <div className="app-shell"><section className="sh-card" style={{ textAlign: 'center' }}>
+      <h1>🏆 {winner?.username} gewinnt!</h1>
+      {round?.trailerTitle} · {round?.trailerYear}
+      {round?.finalists && round.results.map(r => r.submitted && <p key={r.userId}>
+        {state.players.find(p => p.userId === r.userId)?.username} · {r.guessedIndex}
+      </p>)}
+    </section></div>;
+  }
   if (!state || table.state !== 'running') {
     return (
       <div className="app-shell">
@@ -369,13 +390,14 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
       frontState = 'pb-playing';
       phaseLabel = `Trailer läuft · ${Math.ceil(remaining / 1000)}s`;
     } else if (round.status === 'guessing') {
-      const elapsed = now - new Date(round.startedAt).getTime() - round.countdownMs - round.trailerMs;
+      const elapsed = (state.pausedAt ? Date.parse(state.pausedAt) : now) -
+        (round.guessStartedAt ? Date.parse(round.guessStartedAt) : Date.parse(round.startedAt) + round.countdownMs + round.trailerMs);
       const remaining = Math.max(0, round.guessWindowMs - elapsed);
       ringMark = String(Math.ceil(remaining / 1000) || 1);
-      ringLabel = 'einordnen!';
+      ringLabel = round.finalists ? 'Jahr?' : 'einordnen!';
       progress = clamp01(elapsed / round.guessWindowMs);
       frontState = 'pb-counting';
-      phaseLabel = `Zeitleiste einordnen · ${Math.ceil(remaining / 1000)}s`;
+      phaseLabel = `${round.finalists ? 'Jahr eingeben' : 'Zeitleiste einordnen'} · ${Math.ceil(remaining / 1000)}s`;
     }
   }
 
@@ -419,7 +441,9 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
           preload="auto"
           muted={videoMuted}
           playsInline
-          style={{ width: round?.status === 'playing' ? '100%' : 0, height: round?.status === 'playing' ? 'auto' : 0 }}
+          style={hostAction && round?.status === 'playing'
+            ? { position: 'fixed', inset: 0, width: '100vw', height: '100vh', objectFit: 'contain', background: 'black', zIndex: 31000 }
+            : { width: round?.status === 'playing' ? '100%' : 0, height: round?.status === 'playing' ? 'auto' : 0 }}
         />
         <video
           ref={preloadVideoRef}
@@ -436,6 +460,15 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
           </div>
         )}
 
+        {activeParty && <button autoFocus className="admin-btn-sm"
+          style={{ position: 'fixed', bottom: 12, left: 12, zIndex: 32000, opacity: round?.status === 'playing' && !paused ? 0.4 : 1 }}
+          onClick={() => hostAction?.(paused ? 'resume' : 'pause', { gameId })}>
+          {paused ? '▶ Fortsetzen' : 'Ⅱ Pause'}
+        </button>}
+        {paused && <strong style={{ position: 'fixed', top: '45%', left: '40%', zIndex: 32000, background: '#231841', padding: 20 }}>Party pausiert</strong>}
+        {activeParty && round?.status === 'countdown' && <h2>Start in {Math.max(1, Math.ceil((Date.parse(round.startedAt) + round.countdownMs - (state.pausedAt ? Date.parse(state.pausedAt) : now)) / 1000))}</h2>}
+        {canAdvance && !buffered && <div>Trailer wird geladen …</div>}
+        <Tiebreak state={state} />
         <div className="pb-board">
           {state.players.map((p) => {
             const sittingOut = round?.sitOutUserIds.includes(p.userId) ?? false;
@@ -445,7 +478,7 @@ export function DisplayPage({ displayToken }: { displayToken?: string }) {
 
             if (revealUntil !== null && now < revealUntil) {
               const mine = lastResolvedRound?.results.find((r) => r.userId === p.userId);
-              if (mine?.submitted && mine.guessedIndex !== null) {
+              if (!round?.finalists && mine?.submitted && mine.guessedIndex !== null) {
                 if (mine.correct) {
                   slots = embedTimeline(p.timeline);
                   pendingSlot = packedIndexToBoxIndex(mine.guessedIndex, p.timeline.length);
