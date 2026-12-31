@@ -53,10 +53,12 @@ export function clearAllReadyTimers(gameId: string): void {
 registerExpiryHandler(resolveReadyTimeout);
 registerOpenHandler(applyAutoReadyOnWindowOpen);
 
-async function activePlayerIds(tableId: string): Promise<string[]> {
+async function activePlayerIds(tableId: string, gameId: string): Promise<string[]> {
   const result = await pool.query(
-    `SELECT user_id FROM table_seat WHERE table_id = $1 AND seat_type = 'player' AND left_at IS NULL`,
-    [tableId],
+    `SELECT s.user_id FROM table_seat s JOIN game g ON g.table_id=s.table_id
+     WHERE s.table_id=$1 AND g.id=$2 AND s.seat_type='player' AND s.left_at IS NULL
+       AND (g.finalists IS NULL OR s.user_id=ANY(g.finalists))`,
+    [tableId, gameId],
   );
   return result.rows.map((row) => row.user_id as string);
 }
@@ -82,7 +84,7 @@ async function markReady(gameId: string, userId: string, ready: boolean): Promis
 // the round if so, and reports back whether it did so the caller knows
 // whether it still owes a plain broadcastGame() itself.
 async function checkAllReadyAndMaybeStart(gameId: string, tableId: string): Promise<boolean> {
-  const activeIds = await activePlayerIds(tableId);
+  const activeIds = await activePlayerIds(tableId, gameId);
   const readyIds = await readyUserIds(gameId);
   const allReady = activeIds.length > 0 && activeIds.every((id) => readyIds.has(id));
 
@@ -197,7 +199,7 @@ async function applyAutoReadyOnWindowOpen(gameId: string): Promise<void> {
   if (gameResult.rowCount === 0 || gameResult.rows[0].status !== 'active') return;
   const tableId = gameResult.rows[0].table_id;
 
-  const activeIds = await activePlayerIds(tableId);
+  const activeIds = await activePlayerIds(tableId, gameId);
   if (activeIds.length === 0) return;
 
   const prefResult = await pool.query(
@@ -242,7 +244,7 @@ async function resolveReadyTimeout(gameId: string): Promise<void> {
   // meantime - nothing to do.
   if (game.status !== 'active' || !game.round_ready_started_at) return;
 
-  const activeIds = await activePlayerIds(game.table_id);
+  const activeIds = await activePlayerIds(game.table_id, gameId);
   const readyIds = await readyUserIds(gameId);
   const sitOutUserIds = activeIds.filter((id) => !readyIds.has(id));
 

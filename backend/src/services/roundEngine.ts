@@ -19,15 +19,12 @@ export { COUNTDOWN_MS, GUESS_WINDOW_MS, TRAILER_DURATION_MS };
 // waehrend).
 const ACTIVE_ROUND_STATUSES = ['countdown', 'playing', 'guessing'];
 
-// Nach jeder Runde, die einen Spieler ueber die Gewinnschwelle bringen
-// koennte, aufgerufen (innerhalb derselben Transaktion wie die
-// Kartenvergabe). Ein alleiniger Fuehrender beendet das Spiel; ein
-// Gleichstand wird - anders als bei songster - einfach mit weiteren
-// normalen Runden fortgesetzt (siehe matchOutcome.ts).
 async function checkForGameEnd(client: PoolClient, gameId: string): Promise<void> {
   const outcome = await checkForWinOrTie(client, gameId);
   if ('winnerUserId' in outcome) {
     await finishGame(client, gameId, outcome.winnerUserId);
+  } else if ('tiedUserIds' in outcome) {
+    await client.query('UPDATE game SET finalists=$2 WHERE id=$1', [gameId, outcome.tiedUserIds]);
   }
 }
 
@@ -57,6 +54,7 @@ interface StartRoundAuth {
   requesterId: string;
   requesterRole?: string;
   partyHost?: boolean;
+  previousRoundId?: string | null;
 }
 
 async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: StartRoundAuth) {
@@ -65,7 +63,7 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
     await client.query('BEGIN');
 
     const gameResult = await client.query(
-      `SELECT g.id, g.table_id, g.table_session_id, g.status, g.next_trailer_id, t.is_solo
+      `SELECT g.id, g.table_id, g.table_session_id, g.status, g.next_trailer_id, g.finalists, g.party_paused_at, t.is_solo, t.party_token
        FROM game g JOIN game_table t ON t.id = g.table_id
        WHERE g.id = $1 FOR UPDATE OF g`,
       [gameId],
@@ -74,7 +72,8 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
       throw new RoundEngineError('GAME_NOT_FOUND', 'game not found');
     }
     const game = gameResult.rows[0];
-    if (game.status !== 'active') {
+    if (game.party_token && !auth?.partyHost) throw new RoundEngineError('FORBIDDEN', 'host only');
+    if (game.status !== 'active' || game.party_paused_at) {
       throw new RoundEngineError('GAME_NOT_ACTIVE', 'game is not active');
     }
 
@@ -100,6 +99,12 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
       throw new RoundEngineError('ROUND_ALREADY_ACTIVE', 'a round is already in progress');
     }
 
+    if (auth?.previousRoundId !== undefined) {
+      const previous = await client.query('SELECT id FROM round WHERE game_id=$1 ORDER BY index_no DESC LIMIT 1', [gameId]);
+      if ((previous.rows[0]?.id ?? null) !== auth.previousRoundId) {
+        throw new RoundEngineError('ROUND_LOCKED', 'stale host request');
+      }
+    }
     let trailer;
     if (game.next_trailer_id) {
       const reservedResult = await client.query(
@@ -132,16 +137,16 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
     const indexNo = nextIndexResult.rows[0].next_index;
 
     const roundResult = await client.query(
-      `INSERT INTO round (game_id, index_no, trailer_id, status, started_at)
-       VALUES ($1, $2, $3, 'countdown', NOW())
+      `INSERT INTO round (game_id, index_no, trailer_id, status, started_at, finalists)
+       VALUES ($1, $2, $3, 'countdown', NOW(), $4)
        RETURNING id, index_no`,
-      [gameId, indexNo, trailer.id],
+      [gameId, indexNo, trailer.id, game.finalists],
     );
     const round = roundResult.rows[0];
 
     // Pro-Runde-Bereitschaft (siehe roundReady.ts): wer im 30s-Fenster
     // nicht bereit war, setzt genau diese Runde aus.
-    for (const userId of sitOutUserIds) {
+    for (const userId of game.finalists ? [] : sitOutUserIds) {
       await client.query(
         `INSERT INTO round_sitout (round_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
         [round.id, userId],
@@ -167,7 +172,7 @@ async function runStartRound(gameId: string, sitOutUserIds: string[], auth?: Sta
     });
     await broadcastGame(gameId);
 
-    scheduleRoundTransitions(round.id, gameId);
+    if (!game.party_token) scheduleRoundTransitions(round.id, gameId);
 
     return {
       roundId: round.id as string,
@@ -194,8 +199,8 @@ export async function startRound(gameId: string, requesterId: string, requesterR
 
 // Systemgesteuerter Start, sobald die Pro-Runde-Bereitschaft erfuellt ist
 // (alle bereit, oder das 30s-Fenster abgelaufen) - siehe roundReady.ts.
-export async function startPartyRound(gameId: string, ownerUserId: string) {
-  return runStartRound(gameId, [], { requesterId: ownerUserId, partyHost: true });
+export async function startPartyRound(gameId: string, ownerUserId: string, previousRoundId?: string | null) {
+  return runStartRound(gameId, [], { requesterId: ownerUserId, partyHost: true, previousRoundId });
 }
 
 export async function startRoundAuto(gameId: string, sitOutUserIds: string[]) {
@@ -204,6 +209,7 @@ export async function startRoundAuto(gameId: string, sitOutUserIds: string[]) {
 
 function scheduleRoundTransitions(roundId: string, gameId: string): void {
   setTimeout(() => {
+    if (pool.ending || pool.ended) return;
     pool
       .query(`UPDATE round SET status = 'playing' WHERE id = $1 AND status = 'countdown'`, [roundId])
       .then(async (result) => {
@@ -225,6 +231,7 @@ function scheduleRoundTransitions(roundId: string, gameId: string): void {
   // danach wird aufgeloest. Das ist der wichtigste Unterschied zu songster,
   // wo waehrend des Songs selbst geraten wurde.
   setTimeout(() => {
+    if (pool.ending || pool.ended) return;
     pool
       .query(`UPDATE round SET status = 'guessing' WHERE id = $1 AND status = 'playing'`, [roundId])
       .then(async (result) => {
@@ -239,6 +246,7 @@ function scheduleRoundTransitions(roundId: string, gameId: string): void {
   }, COUNTDOWN_MS + TRAILER_DURATION_MS);
 
   setTimeout(() => {
+    if (pool.ending || pool.ended) return;
     resolveRound(roundId).catch((err) => {
       console.error('failed to resolve round', err);
     });
@@ -250,7 +258,7 @@ function scheduleRoundTransitions(roundId: string, gameId: string): void {
 // sondern nur die Stream-URL; ab dem Einordnungsfenster laden Player und
 // Display dieselbe Datei zusaetzlich in ihren Browsercache. runStartRound
 // verbraucht exakt diese Reservierung.
-async function reserveNextTrailer(gameId: string): Promise<void> {
+export async function reserveNextTrailer(gameId: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -283,8 +291,8 @@ async function reserveNextTrailer(gameId: string): Promise<void> {
   }
 }
 
-async function assertNotSittingOut(roundId: string, userId: string): Promise<void> {
-  const sitoutResult = await pool.query(
+async function assertNotSittingOut(client: PoolClient, roundId: string, userId: string): Promise<void> {
+  const sitoutResult = await client.query(
     `SELECT 1 FROM round_sitout WHERE round_id = $1 AND user_id = $2`,
     [roundId, userId],
   );
@@ -299,6 +307,10 @@ interface AuthorizedRound {
   status: string;
   trailerId: string;
   tableId: string;
+  finalists: string[] | null;
+  party: boolean;
+  paused: boolean;
+  expired: boolean;
 }
 
 // Jede spielerausgeloeste Rundenmutation (nur noch der Ratewurf) braucht
@@ -313,12 +325,13 @@ async function loadAuthorizedRound(
   userId: string,
 ): Promise<AuthorizedRound> {
   const result = await client.query(
-    `SELECT r.id, r.game_id, r.status, r.trailer_id, g.table_id
+    `SELECT r.id, r.game_id, r.status, r.trailer_id, r.finalists, g.table_id, g.party_paused_at, t.party_token,
+       clock_timestamp() >= r.guess_started_at + $2 * interval '1 millisecond' AS expired
      FROM round r
-     JOIN game g ON g.id = r.game_id
+     JOIN game g ON g.id = r.game_id JOIN game_table t ON t.id=g.table_id
      WHERE r.id = $1
-     FOR UPDATE OF r`,
-    [roundId],
+     FOR UPDATE OF r, g`,
+    [roundId, GUESS_WINDOW_MS],
   );
   if (result.rowCount === 0 || result.rows[0].game_id !== gameId) {
     throw new RoundEngineError('ROUND_NOT_FOUND', 'round not found');
@@ -339,6 +352,10 @@ async function loadAuthorizedRound(
     status: round.status,
     trailerId: round.trailer_id,
     tableId: round.table_id,
+    finalists: round.finalists,
+    party: Boolean(round.party_token),
+    paused: Boolean(round.party_paused_at),
+    expired: Boolean(round.expired),
   };
 }
 
@@ -356,17 +373,33 @@ export async function submitGuess(
   userId: string,
   index: number | null,
   confirmed = false,
+  yearAnswer = false,
 ): Promise<{ accepted: true }> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
     const round = await loadAuthorizedRound(client, gameId, roundId, userId);
-    if (round.status !== 'playing' && round.status !== 'guessing') {
+    if (round.paused || round.expired || (round.status !== 'guessing' && (round.status !== 'playing' || round.party || round.finalists))) {
       throw new RoundEngineError('ROUND_LOCKED', 'round is not currently accepting guesses');
     }
 
-    await assertNotSittingOut(roundId, userId);
+    if (yearAnswer !== Boolean(round.finalists)) throw new RoundEngineError('INVALID_GUESS', 'wrong answer type');
+    if (round.finalists) {
+      if (!round.finalists.includes(userId)) throw new RoundEngineError('FORBIDDEN', 'finalists only');
+      if (!confirmed || index === null || !Number.isInteger(index) || index < 1000 || index > 9999) {
+        throw new RoundEngineError('INVALID_GUESS', 'four digit year required');
+      }
+      const saved = await client.query(
+        `INSERT INTO guess (round_id,user_id,guess_type,value_number,confirmed_at)
+         VALUES ($1,$2,'year',$3,clock_timestamp()) ON CONFLICT DO NOTHING`, [roundId, userId, index]);
+      if (!saved.rowCount) throw new RoundEngineError('ROUND_LOCKED', 'already answered');
+      await client.query('COMMIT');
+      await broadcastGame(gameId);
+      return { accepted: true };
+    }
+
+    await assertNotSittingOut(client, roundId, userId);
 
     const existingGuess = await client.query(
       `SELECT id, confirmed_at FROM guess WHERE round_id = $1 AND user_id = $2 AND guess_type = 'position'
@@ -398,6 +431,7 @@ export async function submitGuess(
     }
 
     await client.query('COMMIT');
+    if (confirmed && round.party) await broadcastGame(gameId);
     void storeGameEvent({
       eventType: 'guess_submitted',
       tableId: round.tableId,
@@ -423,7 +457,7 @@ export async function resolveRound(
     await client.query('BEGIN');
 
     const roundResult = await client.query(
-      `SELECT id, game_id, trailer_id, status FROM round WHERE id = $1 FOR UPDATE`,
+      `SELECT id, game_id, trailer_id, status, finalists FROM round WHERE id = $1 FOR UPDATE`,
       [roundId],
     );
     if (roundResult.rowCount === 0) {
@@ -443,7 +477,11 @@ export async function resolveRound(
     ]);
     const trailerYear = trailerResult.rows[0].year_value as number;
 
-    const gameResult = await client.query(`SELECT table_id FROM game WHERE id = $1`, [round.game_id]);
+    const gameResult = await client.query(`SELECT table_id, party_paused_at FROM game WHERE id = $1 FOR UPDATE`, [round.game_id]);
+    if (gameResult.rows[0].party_paused_at) {
+      await client.query('ROLLBACK');
+      return;
+    }
     const tableId = gameResult.rows[0].table_id;
 
     const participantsResult = await client.query(
@@ -454,7 +492,30 @@ export async function resolveRound(
     );
 
     const results: RoundGuessResult[] = [];
-    for (const participant of participantsResult.rows) {
+    await client.query(`UPDATE round SET status = 'resolved', ended_at = NOW() WHERE id = $1`, [roundId]);
+    if (round.finalists) {
+      const active = participantsResult.rows.map(p => p.user_id).filter(id => round.finalists.includes(id));
+      const answers = await client.query(
+        `SELECT user_id, value_number, dense_rank() OVER
+           (ORDER BY abs(value_number - $2::integer), confirmed_at) AS place
+         FROM guess WHERE round_id=$1 AND guess_type='year' AND user_id=ANY($3::uuid[])`,
+        [roundId, trailerYear, active]);
+      const best = answers.rows.filter(a => Number(a.place) === 1).map(a => a.user_id);
+      await client.query(`UPDATE guess SET is_correct=(value_number=$2) WHERE round_id=$1`, [roundId, trailerYear]);
+      for (const userId of active) {
+        const answer = answers.rows.find(a => a.user_id === userId);
+        results.push({ userId, submitted: !!answer, correct: answer?.value_number === trailerYear });
+      }
+      const leaders = best.length ? best : active;
+      if (leaders.length === 1) await finishGame(client, round.game_id, leaders[0]);
+      else if (leaders.length) await client.query('UPDATE game SET finalists=$2 WHERE id=$1', [round.game_id, leaders]);
+      else {
+        await client.query('UPDATE game SET finalists=NULL WHERE id=$1', [round.game_id]);
+        await checkForGameEnd(client, round.game_id);
+      }
+    }
+    const placements = round.finalists ? [] : participantsResult.rows;
+    for (const participant of placements) {
       const userId = participant.user_id as string;
       const guessResult = await client.query(
         `SELECT id, value_number FROM guess WHERE round_id = $1 AND user_id = $2
@@ -487,9 +548,7 @@ export async function resolveRound(
       results.push({ userId, submitted: true, correct });
     }
 
-    await client.query(`UPDATE round SET status = 'resolved', ended_at = NOW() WHERE id = $1`, [roundId]);
-
-    await checkForGameEnd(client, round.game_id);
+    if (!round.finalists) await checkForGameEnd(client, round.game_id);
 
     await client.query('COMMIT');
     void storeGameEvent({

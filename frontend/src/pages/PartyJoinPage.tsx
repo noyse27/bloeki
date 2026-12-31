@@ -1,3 +1,4 @@
+import { getSocket } from '../realtime/socket';
 import { FormEvent, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, apiFetch } from '../api';
@@ -21,7 +22,7 @@ function partyError(error: unknown) {
 }
 
 export function PartyJoinPage() {
-  const { auth, startGuest } = useAuth();
+  const { auth, startGuest, renewAccount } = useAuth();
   const { search, hash } = useLocation();
   const navigate = useNavigate();
   const invite = hash.slice(1) || new URLSearchParams(search).get('code');
@@ -36,9 +37,10 @@ export function PartyJoinPage() {
     setError('');
     try {
       if (asAccount && account) {
-        const result = await apiFetch<{ tableId: string }>('/party/join/account', {
+        const result = await apiFetch<{ tableId: string; accessToken?: string }>('/party/join/account', {
           method: 'POST', token: account.accessToken, body: { code: code.trim() },
         });
+        if (result.accessToken) renewAccount(account.accessToken, result.accessToken);
         navigate(`/party/room/${result.tableId}`, { replace: true });
       } else {
         const guest = await apiFetch<{ tableId: string; accessToken: string; user: AuthUser }>('/party/join', {
@@ -101,16 +103,25 @@ export function PartyRoomPage() {
     let active = true;
     let timer: number | undefined;
     const token = auth.accessToken;
+    const socket = getSocket(token);
+    const subscribe = () => { socket.emit('table:join-room', tableId); };
+    const update = (table: PartyRoom & { tableId?: string }) => {
+      if (!active || (table.tableId && table.tableId !== tableId)) return;
+      if (table.state === 'running' && table.latestGameId) {
+        active = false;
+        navigate(`/spiel/${table.latestGameId}`, { replace: true });
+        return;
+      }
+      setRoom(table);
+      setError('');
+    };
+    socket.on('connect', subscribe);
+    socket.on('table:update', update);
+    if (socket.connected) subscribe();
     async function refresh() {
+      if (!active) return;
       try {
-        const table = await apiFetch<PartyRoom>(`/tables/${tableId}`, { token });
-        if (!active) return;
-        if (table.state === 'running' && table.latestGameId) {
-          navigate(`/spiel/${table.latestGameId}`, { replace: true });
-          return;
-        }
-        setRoom(table);
-        setError('');
+        update(await apiFetch<PartyRoom>(`/tables/${tableId}`, { token }));
       } catch (failure) {
         if (!active) return;
         if (failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
@@ -119,10 +130,16 @@ export function PartyRoomPage() {
         }
         setError(partyError(failure));
       }
-      timer = window.setTimeout(refresh, 2000);
+      if (active) timer = window.setTimeout(refresh, socket.connected ? 10000 : 2000);
     }
     void refresh();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      socket.off('connect', subscribe);
+      socket.off('table:update', update);
+      socket.emit('table:leave-room', tableId);
+    };
   }, [auth, navigate, tableId]);
 
   async function changeName(event: FormEvent) {

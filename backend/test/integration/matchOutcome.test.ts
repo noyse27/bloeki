@@ -235,16 +235,46 @@ describe('winning the match (FR-040/042/043)', () => {
   });
 });
 
-// removed: bloeki has no bonus-round/Stichsong tie-break mechanic - that
-// was part of songster's token/buzzer mechanic, deliberately not ported
-// (see the initial schema migration's comment and matchOutcome.ts, which
-// simply lets play continue normally on a tie at the win threshold instead
-// of starting an exact-year bonus round). The three tests that used to
-// live here ('starts a Stichsong bonus round...', 'awards the win to the
-// closest... guess', 'rejects a bonus guess from a player who is not
-// tied') all drove /rounds/:id/guess with guess_type 'exact_year' and
-// expected a round with `mode: 'bonus'`, neither of which exist in
-// bloeki's schema (guess.guess_type CHECK only allows 'position') or API.
+describe('Stichfrage an der Gewinnschwelle', () => {
+  it.each([
+    [1998, 1998, 'first'],
+    [1995, 1999, 'second'],
+    [1997, 1999, 'first'],
+  ] as const)('scores %i vs %i by distance, then time', async (first, second, expected) => {
+    const { gameId, owner, other } = await createRunningGame([1998]);
+    const api = `/api/v1/games/${gameId}`;
+    const start = async () => (await request(app).post(api + '/rounds')
+      .set(authHeader(owner.id, 'user')).expect(201)).body.roundId;
+    for (const player of [owner, other]) await setTimeline(gameId, player.id, Array(9).fill(1900));
+    const firstRound = await start();
+    await waitForRoundStatus(owner.id, gameId, firstRound, ['playing','guessing']);
+    for (const player of [owner, other]) {
+      await request(app).post(`${api}/rounds/${firstRound}/guess`)
+        .set(authHeader(player.id, 'user')).send({ value: 9, confirmed: true }).expect(200);
+    }
+    await waitForRoundStatus(owner.id, gameId, firstRound, ['resolved']);
+    const { body: state } = await request(app).get(api + '/state').set(authHeader(owner.id, 'user')).expect(200);
+    expect(state.finalists.sort()).toEqual([owner.id,other.id].sort());
+    for (const player of [owner, other]) {
+      await request(app).post(api + '/ready').set(authHeader(player.id, 'user')).send({ ready: true }).expect(200);
+    }
+    const next = await request(app).get(api + '/state').set(authHeader(owner.id, 'user')).expect(200);
+    const tie = next.body.currentRound.roundId;
+    expect(tie).not.toBe(firstRound);
+    await pool.query('UPDATE trailer_ref SET year_value=1998 WHERE id=(SELECT trailer_id FROM round WHERE id=$1)', [tie]);
+    await waitForRoundStatus(owner.id, gameId, tie, ['guessing']);
+    const guess = (id: string, value: number, type = 'year') =>
+      request(app).post(`${api}/rounds/${tie}/guess`).set(authHeader(id, 'user')).send({ type, value, confirmed: true });
+    await guess(owner.id, 0, 'position').expect(400);
+    await guess(owner.id, first).expect(200);
+    await guess(owner.id, 1998).expect(409);
+    await guess(other.id, second).expect(200);
+    await waitForRoundStatus(owner.id, gameId, tie, ['resolved']);
+    const final = await request(app).get(api + '/state').set(authHeader(owner.id, 'user')).expect(200);
+    expect(final.body.winnerUserId).toBe(expected === 'first' ? owner.id : other.id);
+    expect(final.body.players.map((p: {timeline: number[]}) => p.timeline.length)).toEqual([10,10]);
+  });
+});
 
 describe('early-leave karma penalty (FR-044/045)', () => {
   it('penalizes a player who leaves mid-match and does not rejoin within the grace window', async () => {

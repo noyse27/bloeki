@@ -25,14 +25,7 @@ async function fetchStandings(client: Queryable, gameId: string, tableId: string
   return result.rows.map((row) => ({ userId: row.user_id, cardCount: row.card_count, isGuest: row.is_guest }));
 }
 
-// Nach jeder Runde, die eine Karte vergeben kann: prueft, ob jemand (oder
-// mehrere gleichzeitig) die Gewinnschwelle erreicht hat. Anders als songster
-// (das bei einem Gleichstand eine eigene Stichrunden-/Bonusrunden-Mechanik
-// mit exaktem Jahresraten startet - Teil der hier bewusst entfernten
-// Token-Mechanik) spielt bloeki bei einem Gleichstand auf der
-// Gewinnschwelle einfach normal weiter: das Spiel endet erst, wenn genau
-// ein Spieler die meisten Karten haelt und mindestens WIN_CARD_THRESHOLD
-// erreicht hat.
+// Gleichstand an der Gewinnschwelle startet ein Stechen ohne weitere Karten.
 export async function checkForWinOrTie(
   client: Queryable,
   gameId: string,

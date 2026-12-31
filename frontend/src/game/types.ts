@@ -22,6 +22,9 @@ export interface CurrentRoundState {
   countdownMs: number;
   trailerMs: number;
   guessWindowMs: number;
+  guessStartedAt?: string | null;
+  finalists?: string[] | null;
+  endedAt?: string | null;
   sitOutUserIds: string[];
   trailerStreamPath: string | null;
   trailerTitle: string | null;
@@ -39,6 +42,8 @@ export interface RoundReadyPhase {
 export interface GameState {
   gameId: string;
   gameStartedAt: string;
+  pausedAt?: string | null;
+  finalists?: string[] | null;
   isParty?: boolean;
   playlistId: string;
   tableId: string;

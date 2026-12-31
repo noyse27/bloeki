@@ -1,3 +1,4 @@
+import { startPartyClock } from './services/partyClock';
 import 'dotenv/config';
 import { createServer } from 'http';
 import { createApp } from './app';
@@ -29,6 +30,7 @@ async function main(): Promise<void> {
   const app = createApp();
   const httpServer = createServer(app);
   createSocketServer(httpServer);
+  startPartyClock();
   startTrailerScanSchedule();
   startTableCleanupSchedule();
   startChatCleanupSchedule();

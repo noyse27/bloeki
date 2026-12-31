@@ -26,6 +26,9 @@ export interface CurrentRoundState {
   countdownMs: number;
   trailerMs: number;
   guessWindowMs: number;
+  guessStartedAt?: string | null;
+  finalists?: string[] | null;
+  endedAt?: string | null;
   sitOutUserIds: string[];
   // Der Trailer selbst ist unbedenklich, sobald eine Runde ueberhaupt einen
   // Trailer hat (countdown/playing/guessing) - das Anschauen ist der ganze
@@ -54,6 +57,8 @@ export interface RoundReadyPhase {
 export interface GameState {
   gameId: string;
   gameStartedAt: string;
+  pausedAt?: string | null;
+  finalists?: string[] | null;
   isParty: boolean;
   playlistId: string;
   tableId: string;
@@ -82,7 +87,7 @@ export async function loadGameState(
   guessWindowMs: number,
 ): Promise<GameState | null> {
   const gameResult = await pool.query(
-    `SELECT g.id, g.table_id, g.status, g.started_at, g.winner_user_id, g.next_trailer_id,
+    `SELECT g.id, g.table_id, g.status, g.started_at, g.winner_user_id, g.next_trailer_id, g.party_paused_at, g.finalists,
             gp.id AS playlist_id, t.match_ended_at, t.party_token IS NOT NULL AS is_party,
             t.display_connected_at IS NOT NULL AS display_anchor_present
      FROM game g
@@ -130,7 +135,7 @@ export async function loadGameState(
   }
 
   const roundResult = await pool.query(
-    `SELECT r.id, r.index_no, r.status, r.started_at, r.trailer_id,
+    `SELECT r.id, r.index_no, r.status, r.started_at, r.trailer_id, r.guess_started_at, r.finalists, r.ended_at,
             CASE WHEN r.status = 'resolved' THEN tr.title ELSE NULL END AS trailer_title,
             CASE WHEN r.status = 'resolved' THEN tr.year_value ELSE NULL END AS trailer_year
      FROM round r
@@ -146,7 +151,7 @@ export async function loadGameState(
     const round = roundResult.rows[0];
 
     const submittedResult = await pool.query(
-      `SELECT DISTINCT user_id FROM guess WHERE round_id = $1 AND guess_type = 'position' AND confirmed_at IS NOT NULL`,
+      `SELECT DISTINCT user_id FROM guess WHERE round_id = $1 AND confirmed_at IS NOT NULL`,
       [round.id],
     );
     const submittedUserIds = submittedResult.rows.map((row) => row.user_id as string);
@@ -154,7 +159,7 @@ export async function loadGameState(
     if (round.status === 'resolved') {
       const guessResult = await pool.query(
         `SELECT DISTINCT ON (user_id) user_id, is_correct, value_number
-         FROM guess WHERE round_id = $1 AND guess_type = 'position'
+         FROM guess WHERE round_id = $1
          ORDER BY user_id, submitted_at DESC`,
         [round.id],
       );
@@ -177,6 +182,9 @@ export async function loadGameState(
       indexNo: round.index_no,
       status: round.status,
       startedAt: round.started_at,
+      guessStartedAt: round.guess_started_at,
+      finalists: round.finalists,
+      endedAt: round.ended_at,
       countdownMs,
       trailerMs,
       guessWindowMs,
@@ -213,6 +221,8 @@ export async function loadGameState(
   return {
     gameId: game.id,
     gameStartedAt: game.started_at,
+    pausedAt: game.party_paused_at,
+    finalists: game.finalists,
     isParty: game.is_party,
     playlistId: game.playlist_id,
     tableId: game.table_id,

@@ -12,12 +12,13 @@ export interface HostParty {
   maxPlayers: number;
 }
 
-export type PartyAction = 'create' | 'start' | 'round' | 'rematch' | 'end';
+export type PartyAction = 'create' | 'start' | 'round' | 'rematch' | 'end' | 'played' | 'pause' | 'resume';
+export type HostAction = (action: PartyAction, data?: Record<string, unknown>) => void;
 
 export function PartyHost({ party, displayToken, act, error, busy }: {
   party: HostParty;
   displayToken: string | null;
-  act: (action: PartyAction) => void;
+  act: HostAction;
   error: string | null;
   busy: boolean;
 }) {
@@ -53,12 +54,9 @@ export function PartyHost({ party, displayToken, act, error, busy }: {
 
   return (
     <>
-      {displayToken && <DisplayPage displayToken={displayToken} />}
+      {displayToken && <DisplayPage displayToken={displayToken} hostAction={act} />}
       <div style={{ position: 'fixed', bottom: 12, right: 12, zIndex: 30000, display: 'flex', flexWrap: 'wrap', gap: 8 }} aria-label="Party-Steuerung">
         {error && <span className="sh-error" role="alert">{error}</span>}
-        {party.state === 'running' && (
-          <button className="admin-btn-sm" disabled={busy || !party.canStartRound} onClick={() => act('round')}>Runde starten</button>
-        )}
         {party.state === 'finished' && (
           <button className="admin-btn-sm" disabled={busy} onClick={() => act('rematch')}>Neue Partie</button>
         )}
