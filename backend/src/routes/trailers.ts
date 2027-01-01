@@ -54,6 +54,7 @@ trailersRouter.get('/trailers/:trailerId/stream', async (req, res) => {
 
   const fileSize = stat.size;
   const range = req.headers.range;
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range');
   res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
 
   // Ein vorreservierter Trailer liegt normalerweise bereits im RAM. Falls
@@ -100,7 +101,7 @@ trailersRouter.get('/trailers/:trailerId/stream', async (req, res) => {
     return;
   }
   const start = match[1] ? Number(match[1]) : 0;
-  const end = match[2] ? Number(match[2]) : fileSize - 1;
+  const end = match[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1;
   if (Number.isNaN(start) || Number.isNaN(end) || start > end || end >= fileSize) {
     res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
     return;

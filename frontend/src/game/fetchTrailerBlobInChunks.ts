@@ -53,9 +53,7 @@ export async function fetchTrailerBlobInChunks(
   let retries = 0;
 
   while (total === null || start < total) {
-    // Nach dem ersten Block kennen wir die Gesamtgroesse. Das Backend lehnt
-    // Ranges, deren Ende hinter der Datei liegt, standardkonform mit 416 ab;
-    // daher muss gerade der letzte Block exakt am Dateiende enden.
+    // Nach dem ersten Block kennen wir die exakte Dateigroesse.
     const requestedEnd = total === null
       ? start + chunkSize - 1
       : Math.min(start + chunkSize - 1, total - 1);

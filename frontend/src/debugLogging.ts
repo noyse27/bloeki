@@ -117,7 +117,19 @@ export async function flushClientDebugEvents(force = false): Promise<void> {
 // reasons - accepts any HTMLMediaElement so LiveGameBoard.tsx's <video>
 // (bloeki plays a video trailer, not audio like songster) can reuse it too.
 export function describeAudioElement(audio: HTMLMediaElement): Record<string, unknown> {
+  let bufferedAhead = 0;
+  const ranges = audio.buffered;
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= audio.currentTime && audio.currentTime <= ranges.end(i)) {
+      bufferedAhead = ranges.end(i) - audio.currentTime;
+      break;
+    }
+  }
+  const quality = audio instanceof HTMLVideoElement ? audio.getVideoPlaybackQuality?.() : undefined;
   return {
+    bufferedAhead,
+    droppedFrames: quality?.droppedVideoFrames,
+    totalFrames: quality?.totalVideoFrames,
     src: audio.currentSrc || audio.src || null,
     readyState: audio.readyState,
     networkState: audio.networkState,

@@ -19,8 +19,9 @@ describe('Stechen', () => {
     rerender(<Tiebreak state={game} userId="c" token="token" />);
     expect(screen.queryByRole('textbox')).toBeNull();
   });
-  it('accepts a single four-digit answer from a finalist', () => {
-    render(<Tiebreak state={game} userId="a" token="token" />);
+  it.each(['playing', 'guessing'] as const)('accepts one finalist answer during %s', status => {
+    vi.clearAllMocks();
+    render(<Tiebreak state={{ ...game, currentRound: { ...game.currentRound!, status } }} userId="a" token="token" />);
     const input = screen.getByLabelText('Erscheinungsjahr');
     fireEvent.change(input, { target: { value: '19x' } });
     expect(screen.getByRole('button')).toBeDisabled();

@@ -34,7 +34,16 @@ export function usePartyPlayback(state: GameState | null, gameId: string | null,
     const video = videoRef.current;
     if (!video) return;
     const done = () => actionRef.current?.('played', { gameId, roundId });
-    const retry = window.setInterval(() => { if (video.ended) done(); }, 2000);
+    // A stalled TV must not hold the room until the server's disconnect timeout.
+    let position = video.currentTime;
+    let lastProgress = Date.now();
+    const retry = window.setInterval(() => {
+      if (video.currentTime !== position) {
+        position = video.currentTime;
+        lastProgress = Date.now();
+      }
+      if (video.ended || Date.now() - lastProgress >= 8000) done();
+    }, 1000);
     video.addEventListener('ended', done);
     return () => { video.removeEventListener('ended', done); window.clearInterval(retry); };
   }, [activeParty, paused, gameId, roundId, roundStatus, videoRef]);

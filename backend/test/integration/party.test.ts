@@ -81,7 +81,7 @@ it('hosts a mixed party with scoped guests, host-controlled rounds, scoring and 
   await request(app).post(`${party}/resume`).set(deviceAuth).send({ gameId }).expect(204);
   await tickParties();
   expect(await phase()).toBe('playing');
-  await request(app).post(guessPath).set(account).send({ value: 0, confirmed: true }).expect(409);
+  await request(app).post(guessPath).set(account).send({ value: 0, confirmed: false }).expect(200);
   await request(app).post(`${party}/played`).set(account).send({ gameId, roundId }).expect(403);
   await request(app).post(`${party}/played`).set(deviceAuth).send({ gameId, roundId }).expect(204);
   expect(await phase()).toBe('guessing');
@@ -118,14 +118,14 @@ it('hosts a mixed party with scoped guests, host-controlled rounds, scoring and 
   const { rows: [final] } = await pool.query(
     `UPDATE round SET started_at=now()-interval '10 seconds' WHERE game_id=$1 RETURNING id, trailer_id`, [secondId]);
   await tickParties();
+  const { rows: [film] } = await pool.query('SELECT year_value FROM trailer_ref WHERE id=$1', [final.trailer_id]);
+  const answer = `${api}/games/${secondId}/rounds/${final.id}/guess`;
+  await request(app).post(answer).set(renewedAuth).send({ type: 'year', value: film.year_value - 2, confirmed: true }).expect(200);
   await pool.query("UPDATE round SET started_at=now()-interval '5 minutes' WHERE id=$1", [final.id]);
   await tickParties();
   const view = await request(app).get(`${api}/games/${secondId}/state`).set(renewedAuth).expect(200);
   expect(view.body.currentRound.status).toBe('guessing');
   expect(view.body.currentRound.trailerYear).toBeNull();
-  const { rows: [film] } = await pool.query('SELECT year_value FROM trailer_ref WHERE id=$1', [final.trailer_id]);
-  const answer = `${api}/games/${secondId}/rounds/${final.id}/guess`;
-  await request(app).post(answer).set(renewedAuth).send({ type: 'year', value: film.year_value - 2, confirmed: true }).expect(200);
   await request(app).post(answer).set(guestAuth).send({ type: 'year', value: film.year_value, confirmed: true }).expect(200);
   await tickParties();
   const result = await request(app).get(`${api}/games/${secondId}/state`).set(renewedAuth).expect(200);

@@ -17,7 +17,7 @@ export function Tiebreak({ state, userId, token }: { state: GameState; userId?: 
       <strong>Stechen · {names.join(' / ')}</strong>
       <div>In welchem Jahr erschien der Film? Die kleinste Abweichung gewinnt. Bei Gleichstand zählt die schnellste Antwort.</div>
       {userId && !eligible && <div>Du schaust bei dieser Stichfrage zu.</div>}
-      {eligible && token && round?.finalists && round.status === 'guessing' && (
+      {eligible && token && round?.finalists && (round.status === 'playing' || round.status === 'guessing') && (
         submitted ? <strong>Antwort eingeloggt</strong> :
         <form onSubmit={async event => {
           event.preventDefault();

@@ -36,6 +36,8 @@ export function useBufferedTrailer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const preloadVideoRef = useRef<HTMLVideoElement>(null);
   const [prepared, setPrepared] = useState<PreparedTrailer | null>(null);
+  const [failedPath, setFailedPath] = useState<string | null>(null);
+  const downloadRef = useRef<AbortController | null>(null);
   const loadedPathRef = useRef<string | null>(null);
   const loadedSourceRef = useRef<string | null>(null);
   const loggerRef = useRef(onEvent);
@@ -44,12 +46,14 @@ export function useBufferedTrailer({
   unavailableRef.current = onUnavailable;
 
   useEffect(() => {
+    setFailedPath(null);
     if (!preparePath) {
       setPrepared(null);
       return;
     }
 
     const controller = new AbortController();
+    downloadRef.current = controller;
     let objectUrl: string | null = null;
     const startedAt = performance.now();
     loggerRef.current('video_prefetch_start', { trailerStreamPath: preparePath });
@@ -75,6 +79,7 @@ export function useBufferedTrailer({
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
+        setFailedPath(preparePath);
         loggerRef.current('video_prefetch_failed', {
           trailerStreamPath: preparePath,
           errorMessage: err instanceof Error ? err.message : String(err),
@@ -82,12 +87,15 @@ export function useBufferedTrailer({
       });
 
     return () => {
+      downloadRef.current = null;
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [preparePath]);
 
   useEffect(() => {
+    // The party TV uses one decoder, even when the browser supports several.
+    if (host) return;
     const preloader = preloadVideoRef.current;
     if (!preloader) return;
     if (!prepared) {
@@ -97,7 +105,7 @@ export function useBufferedTrailer({
     }
     preloader.src = prepared.objectUrl;
     preloader.load();
-  }, [prepared]);
+  }, [prepared, host]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -108,6 +116,13 @@ export function useBufferedTrailer({
       loadedPathRef.current = null;
       loadedSourceRef.current = null;
       return;
+    }
+
+    // On the TV give the range download the countdown to finish. If it
+    // misses playback, dedicate the connection to the visible stream.
+    if (host && preparePath === currentPath && prepared?.path !== currentPath) {
+      if (!playing && failedPath !== currentPath) return;
+      downloadRef.current?.abort();
     }
 
     // Never swap sources underneath an already playing trailer. If the full
@@ -134,7 +149,7 @@ export function useBufferedTrailer({
       prefetchedBytes: prepared?.path === currentPath && preparePath === currentPath ? prepared.bytes : null,
       video: describeAudioElement(video),
     });
-  }, [currentPath, preparePath, playing, prepared]);
+  }, [currentPath, preparePath, playing, prepared, host, failedPath]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -149,7 +164,7 @@ export function useBufferedTrailer({
       return { eventType, listener };
     });
     return () => listeners.forEach(({ eventType, listener }) => video.removeEventListener(eventType, listener));
-  }, []);
+  }, [currentPath]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -162,7 +177,7 @@ export function useBufferedTrailer({
     let stopped = false;
     let playPending = false;
     try {
-      if (!host || video.ended) video.currentTime = 0;
+      if (!host) video.currentTime = 0;
     } catch (err) {
       loggerRef.current('video_seek_failed', {
         errorMessage: err instanceof Error ? err.message : String(err),

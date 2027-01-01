@@ -697,7 +697,7 @@ export function LiveGameBoard() {
   // 'guessing' - die Zeitleiste ist auf breiten Bildschirmen ja schon
   // waehrend des Trailers sichtbar (siehe roundEngine.ts's submitGuess).
   const canPlaceGuess = Boolean(
-    dealt && round && !state.pausedAt && !round.finalists && ((!state.isParty && round.status === 'playing') || round.status === 'guessing') && !iAmSittingOut && !placementLocked,
+    dealt && round && !state.pausedAt && !round.finalists && (round.status === 'playing' || round.status === 'guessing') && !iAmSittingOut && !placementLocked,
   );
   const showCountdownOverlay = dealt && round?.status === 'countdown';
   const countdownElapsed = showCountdownOverlay ? (state.pausedAt ? Date.parse(state.pausedAt) : now) - new Date(round!.startedAt).getTime() : 0;
@@ -819,7 +819,7 @@ export function LiveGameBoard() {
         )}
 
         {state.pausedAt && <strong role="status">Party pausiert</strong>}
-        {state.isParty && round?.status === 'playing' && <strong role="status">Trailer läuft · Schau auf den Fernseher!</strong>}
+        {state.isParty && round?.status === 'playing' && <strong role="status">Trailer läuft am TV</strong>}
         <Tiebreak key={round?.roundId} state={state} userId={you?.userId} token={auth?.accessToken} />
         <div className="pb-board">
           {boardPlayers.map((p) => {

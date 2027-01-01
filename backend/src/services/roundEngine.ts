@@ -380,7 +380,7 @@ export async function submitGuess(
     await client.query('BEGIN');
 
     const round = await loadAuthorizedRound(client, gameId, roundId, userId);
-    if (round.paused || round.expired || (round.status !== 'guessing' && (round.status !== 'playing' || round.party || round.finalists))) {
+    if (round.paused || round.expired || (round.status !== 'guessing' && round.status !== 'playing')) {
       throw new RoundEngineError('ROUND_LOCKED', 'round is not currently accepting guesses');
     }
 

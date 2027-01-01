@@ -20,7 +20,10 @@ it('waits for buffering and the reveal, then signals the end of real playback ex
   expect(act).toHaveBeenCalledWith('round', { gameId: 'g', previousRoundId: null });
   const playing = { ...state, currentRound: { roundId: 'a', status: 'playing' } } as GameState;
   rerender({ game: playing, ready: true });
-  vi.advanceTimersByTime(29000);
+  for (let second = 1; second <= 29; second++) {
+    video.current.currentTime = second;
+    vi.advanceTimersByTime(1000);
+  }
   expect(act).toHaveBeenCalledTimes(1);
   video.current.dispatchEvent(new Event('ended'));
   expect(act).toHaveBeenLastCalledWith('played', { gameId: 'g', roundId: 'a' });
@@ -30,6 +33,22 @@ it('waits for buffering and the reveal, then signals the end of real playback ex
   expect(act).toHaveBeenCalledTimes(2);
   vi.advanceTimersByTime(1);
   expect(act).toHaveBeenLastCalledWith('round', { gameId: 'g', previousRoundId: 'a' });
+  unmount();
+});
+
+it('gives a stalled TV eight seconds after the last playback progress', () => {
+  vi.useFakeTimers();
+  const act = vi.fn();
+  const video = { current: document.createElement('video') };
+  const game = { gameId: 'g', status: 'active', isParty: true,
+    currentRound: { roundId: 'a', status: 'playing' } } as GameState;
+  const { unmount } = renderHook(() => usePartyPlayback(game, 'g', act, true, video));
+  vi.advanceTimersByTime(6000);
+  video.current.currentTime = 1;
+  vi.advanceTimersByTime(8999);
+  expect(act).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(act).toHaveBeenCalledWith('played', { gameId: 'g', roundId: 'a' });
   unmount();
 });
 
