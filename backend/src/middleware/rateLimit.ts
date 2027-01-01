@@ -1,4 +1,4 @@
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 // Integration tests exercise many endpoints in quick succession within a
 // single Jest run; rate limiting them would test the limiter, not the
