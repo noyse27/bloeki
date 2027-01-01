@@ -1,4 +1,3 @@
-import 'express-async-errors';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -60,7 +59,7 @@ export function createApp(): Express {
   app.use('/api/v1', demoRouter);
 
   // Last-resort net: without this, an error thrown/rejected anywhere in a
-  // route handler (now forwarded here automatically by express-async-errors)
+  // route handler (now forwarded here automatically by Express 5)
   // would otherwise crash the whole Node process for every connected user -
   // as happened with a stale JWT referencing a user deleted by a DB reset,
   // which turned a routine 401 into a Postgres FK-violation crash. Answering

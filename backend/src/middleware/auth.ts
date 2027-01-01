@@ -32,7 +32,8 @@ function resolveJwtSecret(): string {
 
 export const JWT_SECRET = resolveJwtSecret();
 
-export interface AuthenticatedRequest extends Request {
+// Authenticated routes use named, single-segment params (no Express 5 wildcards).
+export interface AuthenticatedRequest extends Request<Record<string, string>> {
   userId?: string;
   guestTableId?: string;
   userRole?: string;
